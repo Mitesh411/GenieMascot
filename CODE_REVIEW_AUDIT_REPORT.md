@@ -213,12 +213,12 @@ Findings are evaluated strictly on trust boundaries, reachable inputs, and concr
 
 | Package / Config | Current | Status / Finding | Recommendation |
 |---|---|---|---|
-| `zod` (prod) | `^3.24.1` | **High CVE** (`GHSA-mrhx-c7xc-m3w5`) | Upgrade to patched release (`4.6.7+` or backported fix if available) and validate schema compatibility. |
-| `electron` (dev/runtime) | `^33.3.1` (`33.4.11`) | **High CVEs** (older Chromium branch) | Upgrade to latest supported Electron stable release and re-test transparent frameless windows + DPAPI. |
-| `electron-builder` (dev) | `^25.1.8` | **Critical transitive CVEs** (`tar <=8.0.1`) | Upgrade to `electron-builder@^26.18.0` for patched build toolchain. |
-| `vitest` (dev) | `^2.1.8` | **Critical transitive CVEs** (`tinypool <=2.1.1`) | Upgrade to latest patched `vitest` + add `@vitest/coverage-v8`. |
+| ~~`zod` (prod)~~ ✅ **FIXED** | ~~`^3.24.1`~~ → `^4.6.7` | ~~**High CVE** (`GHSA-mrhx-c7xc-m3w5`)~~ | ~~Upgrade to patched release (`4.6.7+` or backported fix if available) and validate schema compatibility.~~ |
+| ~~`electron` (dev/runtime)~~ ✅ **FIXED** | ~~`^33.3.1` (`33.4.11`)~~ → `^45.7.0` | ~~**High CVEs** (older Chromium branch)~~ | ~~Upgrade to latest supported Electron stable release and re-test transparent frameless windows + DPAPI.~~ |
+| ~~`electron-builder` (dev)~~ ✅ **FIXED** | ~~`^25.1.8`~~ → `^26.18.0` (`tar` `^8.1.9`) | ~~**Critical transitive CVEs** (`tar <=8.0.1`)~~ | ~~Upgrade to `electron-builder@^26.18.0` for patched build toolchain.~~ |
+| ~~`vitest` (dev)~~ ✅ **FIXED** | ~~`^2.1.8`~~ → `^5.1.2` | ~~**Critical transitive CVEs** (`tinypool <=2.1.1`)~~ | ~~Upgrade to latest patched `vitest` + add `@vitest/coverage-v8`.~~ |
 | `recharts` (prod) | `^2.15.0` | Deprecated v2 branch (`npm warn` during install); large bundle | Plan migration to Recharts v3 or lazy-load chart components. |
-| `esbuild` (dev) | `^0.24.2` | **Moderate CVE** (dev server) | Upgrade to `esbuild@^0.25+` / `0.28.2`. |
+| ~~`esbuild` (dev)~~ ✅ **FIXED** | ~~`^0.24.2`~~ → `^0.28.2` | ~~**Moderate CVE** (dev server)~~ | ~~Upgrade to `esbuild@^0.25+` / `0.28.2`.~~ |
 | `package.json` `build.win` | `signAndEditExecutable: false` | Unsigned binaries; `.exe` icon resource skipped | Enable Authenticode signing + `signAndEditExecutable: true` in CI. |
 | `package.json` `build.files` | Includes `sql-wasm.wasm` + `extraResources` | Duplicate ~650 KB WASM copy in ASAR & resources | Remove `node_modules/sql.js/dist/sql-wasm.wasm` from `files`. |
 | `tsconfig.json` | `noUnusedLocals: false` | Suppresses dead-code detection | Set `noUnusedLocals: true` and `noUnusedParameters: true`. |
@@ -290,10 +290,10 @@ Findings are evaluated strictly on trust boundaries, reachable inputs, and concr
   - **Low:** `11` (`SEC-07`, `PERF-04`, `PERF-05`, `BUG-06`–`BUG-10`, `QUAL-05`–`QUAL-07`)
   - **Informational:** `1` (`SEC-08`)
 - **Critical Blockers Before Public Production Release:**
-  1. `BUG-01` (`database:reset` stale `SettingsManager` reference)
+  1. ~~`BUG-01` (`database:reset` stale `SettingsManager` reference)~~ ✅ **FIXED**
   2. `BUG-02` (Quick Chat `ORDER BY ASC LIMIT 60` dropping recent messages)
   3. `BUG-03` (`ConnectionsTab` form reset during background polling)
-  4. `SEC-01` / `SEC-02` / `SEC-03` / `SEC-06` (`zod`/`electron` updates, strict production CSP, DPAPI fail-closed behavior, and Windows Authenticode signing)
+  4. ~~`SEC-01`~~ / ~~`SEC-02`~~ / `SEC-03` / `SEC-06` (~~`zod`/`electron` updates~~ ✅, ~~strict production CSP~~ ✅, DPAPI fail-closed behavior, and Windows Authenticode signing)
 - **Production Readiness Verdict:** **NOT READY FOR PUBLIC GA — READY FOR INTERNAL BETA** (Upgradeable to **Production Ready** quickly: all P0 and P1 source fixes are low-to-medium complexity and localized to ~10 files).
 - **Recommended Next Steps:**
   1. Execute **P0 & P1** fixes (`BUG-01`, `BUG-02`, `BUG-03`, `SEC-01`–`SEC-05`, `PERF-01`) and add regression tests for each.
