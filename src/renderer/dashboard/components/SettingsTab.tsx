@@ -1,0 +1,433 @@
+import React from 'react';
+import {
+  Sparkles,
+  Bell,
+  Sliders,
+  Trash2,
+  Wand2,
+  Heart,
+  Smile,
+  Moon,
+  PartyPopper,
+  Brain,
+  Volume2,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  GenieAnimationState,
+  GenieAppearance,
+  GenieSize,
+  SupportedLanguage,
+} from '@shared/types';
+
+interface Props {
+  settings: AppSettings;
+  isDark: boolean;
+  onUpdate: (partial: Partial<AppSettings>) => Promise<void>;
+  onTestNotification: () => Promise<void>;
+  onClearHistory: () => Promise<void>;
+  onResetDatabase: () => Promise<void>;
+}
+
+const APPEARANCE_CARDS: Array<{
+  id: GenieAppearance;
+  name: string;
+  swatch: string;
+}> = [
+  {
+    id: 'celestial_sapphire',
+    name: 'Celestial Sapphire',
+    swatch: 'from-cyan-400 via-blue-600 to-purple-600',
+  },
+  {
+    id: 'astral_amethyst',
+    name: 'Astral Amethyst',
+    swatch: 'from-fuchsia-400 via-purple-600 to-indigo-700',
+  },
+  {
+    id: 'aurora_emerald',
+    name: 'Aurora Emerald',
+    swatch: 'from-emerald-400 via-teal-500 to-sky-600',
+  },
+  {
+    id: 'solaris_gold',
+    name: 'Solaris Gold',
+    swatch: 'from-amber-300 via-amber-500 to-indigo-700',
+  },
+];
+
+export const SettingsTab: React.FC<Props> = ({
+  settings,
+  isDark,
+  onUpdate,
+  onTestNotification,
+  onClearHistory,
+  onResetDatabase,
+}) => {
+  const cardBg = isDark
+    ? 'bg-slate-900/75 border-slate-700/60'
+    : 'bg-white/90 border-slate-200 shadow-sm';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+  const inputBg = isDark
+    ? 'bg-slate-950 border-slate-700 text-slate-100'
+    : 'bg-white border-slate-300 text-slate-900';
+
+  const triggerPreview = (anim: GenieAnimationState, text: string) => {
+    void window.genieAPI.triggerMascotAnimation({
+      animation: anim,
+      bubbleText: text,
+      bubbleDurationMs: 2800,
+      sound: anim === 'heart' ? 'heart' : anim === 'celebrate' ? 'celebrate' : 'chime',
+    });
+  };
+
+  const toggleDailyThreshold = (pct: number) => {
+    const exists = settings.notifications.dailyThresholds.includes(pct);
+    const next = exists
+      ? settings.notifications.dailyThresholds.filter((t) => t !== pct)
+      : [...settings.notifications.dailyThresholds, pct].sort((a, b) => a - b);
+    void onUpdate({ notifications: { ...settings.notifications, dailyThresholds: next } });
+  };
+
+  const toggleWeeklyThreshold = (pct: number) => {
+    const exists = settings.notifications.weeklyThresholds.includes(pct);
+    const next = exists
+      ? settings.notifications.weeklyThresholds.filter((t) => t !== pct)
+      : [...settings.notifications.weeklyThresholds, pct].sort((a, b) => a - b);
+    void onUpdate({ notifications: { ...settings.notifications, weeklyThresholds: next } });
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Genie Appearance & Animation */}
+      <div className={`rounded-2xl border p-5 space-y-4 ${cardBg}`}>
+        <div className="flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-cyan-400" />
+          <h3 className="text-sm font-semibold">Genie Mascot Appearance &amp; Motion</h3>
+        </div>
+
+        {/* Appearance Theme Presets */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {APPEARANCE_CARDS.map((card) => {
+            const active = settings.genieAppearance === card.id;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => void onUpdate({ genieAppearance: card.id })}
+                className={`rounded-xl border p-2.5 text-left transition ${
+                  active
+                    ? 'border-cyan-400 bg-cyan-500/10'
+                    : isDark
+                      ? 'border-slate-700/70 hover:border-slate-500'
+                      : 'border-slate-200 hover:border-slate-400'
+                }`}
+              >
+                <div className={`h-7 rounded-lg bg-gradient-to-r ${card.swatch} mb-2`} />
+                <div className="text-xs font-semibold">{card.name}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Size, Speed, Transparency */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+          <div>
+            <label className={`block text-xs mb-1.5 ${mutedText}`}>Genie Size</label>
+            <select
+              value={settings.genieSize}
+              onChange={(e) => void onUpdate({ genieSize: e.target.value as GenieSize })}
+              className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+            >
+              <option value="small">Compact (250px)</option>
+              <option value="medium">Standard (300px)</option>
+              <option value="large">Large (350px)</option>
+              <option value="xl">Extra Large (410px)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className={`block text-xs mb-1.5 ${mutedText}`}>
+              Animation Speed ({settings.animationSpeed.toFixed(1)}x)
+            </label>
+            <input
+              type="range"
+              min={0.5}
+              max={2.0}
+              step={0.1}
+              value={settings.animationSpeed}
+              onChange={(e) => void onUpdate({ animationSpeed: Number(e.target.value) })}
+              className="w-full accent-cyan-400"
+            />
+          </div>
+
+          <div>
+            <label className={`block text-xs mb-1.5 ${mutedText}`}>
+              Window Transparency ({Math.round(settings.transparency * 100)}%)
+            </label>
+            <input
+              type="range"
+              min={0.5}
+              max={1.0}
+              step={0.05}
+              value={settings.transparency}
+              onChange={(e) => void onUpdate({ transparency: Number(e.target.value) })}
+              className="w-full accent-cyan-400"
+            />
+          </div>
+        </div>
+
+        {/* Animation Playground */}
+        <div className="pt-2 border-t border-slate-700/30">
+          <div className={`text-xs font-medium mb-2 ${mutedText}`}>
+            Test Genie Animations Live on Desktop
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {[
+              { anim: 'wave' as const, label: 'Wave', icon: Smile, msg: '👋 Hello there!' },
+              { anim: 'heart' as const, label: 'Heart ❤️', icon: Heart, msg: '❤️ Sending good vibes!' },
+              { anim: 'laugh' as const, label: 'Laugh', icon: Smile, msg: '😄 Haha, delightful!' },
+              { anim: 'thinking' as const, label: 'Thinking', icon: Brain, msg: '🔮 Pondering deeply...' },
+              { anim: 'celebrate' as const, label: 'Celebrate', icon: PartyPopper, msg: '🎉 Woohoo! Milestone reached!' },
+              { anim: 'magic_wand' as const, label: 'Magic Wand', icon: Wand2, msg: '🪄 Abracadabra!' },
+              { anim: 'sleeping' as const, label: 'Sleep', icon: Moon, msg: '💤 Entering sleep mode...' },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.anim}
+                  type="button"
+                  onClick={() => triggerPreview(item.anim, item.msg)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+                    isDark
+                      ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                      : 'border-slate-300 hover:bg-slate-100 text-slate-800'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 text-cyan-400" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* System & Behavior Settings */}
+      <div className={`rounded-2xl border p-5 space-y-4 ${cardBg}`}>
+        <div className="flex items-center gap-2">
+          <Sliders className="w-4 h-4 text-purple-400" />
+          <h3 className="text-sm font-semibold">Application &amp; Windows Preferences</h3>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className={`block text-xs mb-1.5 ${mutedText}`}>Dashboard Theme</label>
+            <select
+              value={settings.theme}
+              onChange={(e) => void onUpdate({ theme: e.target.value as 'dark' | 'light' })}
+              className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+            >
+              <option value="dark">Dark Celestial</option>
+              <option value="light">Light Frost</option>
+            </select>
+          </div>
+
+          <div>
+            <label className={`block text-xs mb-1.5 ${mutedText}`}>Language</label>
+            <select
+              value={settings.language}
+              onChange={(e) => void onUpdate({ language: e.target.value as SupportedLanguage })}
+              className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+            >
+              <option value="en">English</option>
+              <option value="es">Español</option>
+              <option value="fr">Français</option>
+              <option value="de">Deutsch</option>
+              <option value="ja">日本語</option>
+              <option value="hi">हिन्दी</option>
+            </select>
+          </div>
+
+          <div>
+            <label className={`block text-xs mb-1.5 ${mutedText}`}>Data Refresh Interval</label>
+            <select
+              value={settings.refreshIntervalMinutes}
+              onChange={(e) => void onUpdate({ refreshIntervalMinutes: Number(e.target.value) })}
+              className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+            >
+              <option value={1}>Every 1 minute</option>
+              <option value={5}>Every 5 minutes</option>
+              <option value={15}>Every 15 minutes (Recommended)</option>
+              <option value={30}>Every 30 minutes</option>
+              <option value={60}>Every 60 minutes</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+          {[
+            {
+              key: 'alwaysOnTop' as const,
+              label: 'Always on Top',
+              checked: settings.alwaysOnTop,
+            },
+            {
+              key: 'launchAtStartup' as const,
+              label: 'Launch at Windows Startup',
+              checked: settings.launchAtStartup,
+            },
+            {
+              key: 'soundEffects' as const,
+              label: 'Sound Effects',
+              checked: settings.soundEffects,
+            },
+            {
+              key: 'animationsPaused' as const,
+              label: 'Pause Animations',
+              checked: settings.animationsPaused,
+            },
+          ].map((toggle) => (
+            <label
+              key={toggle.key}
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs cursor-pointer ${
+                isDark ? 'border-slate-700/60 bg-slate-950/50' : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <span className="font-medium">{toggle.label}</span>
+              <input
+                type="checkbox"
+                checked={toggle.checked}
+                onChange={(e) => void onUpdate({ [toggle.key]: e.target.checked })}
+                className="accent-cyan-400 w-4 h-4"
+              />
+            </label>
+          ))}
+        </div>
+      </div>
+
+      {/* Smart Notifications Settings */}
+      <div className={`rounded-2xl border p-5 space-y-4 ${cardBg}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bell className="w-4 h-4 text-amber-400" />
+            <h3 className="text-sm font-semibold">Smart Genie Notifications</h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => void onTestNotification()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/35 hover:bg-amber-500/30 transition"
+          >
+            <Volume2 className="w-3.5 h-3.5" /> Send Test Alert
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <div className={`text-xs mb-2 ${mutedText}`}>Daily Usage Alert Thresholds</div>
+            <div className="flex flex-wrap gap-2">
+              {[50, 75, 90, 100].map((pct) => {
+                const active = settings.notifications.dailyThresholds.includes(pct);
+                return (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => toggleDailyThreshold(pct)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                      active
+                        ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                        : 'border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className={`text-xs mb-2 ${mutedText}`}>Weekly Usage Alert Thresholds</div>
+            <div className="flex flex-wrap gap-2">
+              {[50, 75, 90, 100].map((pct) => {
+                const active = settings.notifications.weeklyThresholds.includes(pct);
+                return (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => toggleWeeklyThreshold(pct)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                      active
+                        ? 'bg-purple-500 text-white border-purple-400'
+                        : 'border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {(
+            [
+              ['enabled', 'Enable All Notifications'],
+              ['notifyQuotaRenewal', 'Quota Renewal Alerts'],
+              ['notifyConnectionIssues', 'Connection & Auth Alerts'],
+              ['notifyWeeklyReport', 'Weekly Report Ready Alert'],
+              ['showGenieBubble', 'Show Genie Speech Bubble'],
+              ['showWindowsToast', 'Show Windows Toast'],
+            ] as const
+          ).map(([field, label]) => (
+            <label
+              key={field}
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs cursor-pointer ${
+                isDark ? 'border-slate-700/60 bg-slate-950/50' : 'border-slate-200 bg-slate-50'
+              }`}
+            >
+              <span>{label}</span>
+              <input
+                type="checkbox"
+                checked={settings.notifications[field]}
+                onChange={(e) =>
+                  void onUpdate({
+                    notifications: { ...settings.notifications, [field]: e.target.checked },
+                  })
+                }
+                className="accent-cyan-400 w-4 h-4"
+              />
+            </label>
+          ))}
+        </div>
+      </div>
+
+      {/* Data Management */}
+      <div className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${cardBg}`}>
+        <div className="text-xs">
+          <div className="font-semibold">Local SQLite Usage History</div>
+          <p className={mutedText}>
+            All analytics and chat logs stay 100% local on your PC. You can clear recorded history at any time.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void onClearHistory()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium text-amber-400 border border-amber-500/30 hover:bg-amber-500/10 transition"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Clear Usage History
+          </button>
+          <button
+            type="button"
+            onClick={() => void onResetDatabase()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium text-rose-400 border border-rose-500/30 hover:bg-rose-500/10 transition"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Reset Database
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

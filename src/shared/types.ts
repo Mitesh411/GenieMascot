@@ -1,0 +1,376 @@
+export type ProviderId = 'claude' | 'gemini' | 'codex';
+
+export type DataProvenance =
+  | 'verified_provider'
+  | 'local_estimated'
+  | 'unavailable';
+
+export type ConnectionStatus =
+  | 'disconnected'
+  | 'connected'
+  | 'offline'
+  | 'error'
+  | 'expired'
+  | 'checking';
+
+export type ResetScheduleType =
+  | 'provider_header'
+  | 'rolling_24h'
+  | 'daily_utc'
+  | 'daily_pacific'
+  | 'daily_local'
+  | 'custom_hour';
+
+export type UsageUnit = 'requests' | 'tokens' | 'usd';
+
+export type GenieAppearance =
+  | 'celestial_sapphire'
+  | 'astral_amethyst'
+  | 'aurora_emerald'
+  | 'solaris_gold';
+
+export type GenieSize = 'small' | 'medium' | 'large' | 'xl';
+
+export type DashboardTheme = 'dark' | 'light';
+
+export type SupportedLanguage = 'en' | 'es' | 'fr' | 'de' | 'ja' | 'hi';
+
+export type GenieAnimationState =
+  | 'welcome'
+  | 'idle'
+  | 'breathing'
+  | 'sleeping'
+  | 'waking'
+  | 'wave'
+  | 'heart'
+  | 'laugh'
+  | 'thinking'
+  | 'celebrate'
+  | 'magic_wand'
+  | 'notify'
+  | 'goodbye';
+
+export type DashboardTab =
+  | 'overview'
+  | 'analytics'
+  | 'weekly'
+  | 'daily'
+  | 'connections'
+  | 'chat'
+  | 'settings';
+
+export type AuthMethod =
+  | 'api_key'
+  | 'admin_api_key'
+  | 'google_oauth_monitoring';
+
+export interface ProviderConnectionConfig {
+  providerId: ProviderId;
+  authMethod: AuthMethod;
+  status: ConnectionStatus;
+  hasApiKey: boolean;
+  hasAdminKey: boolean;
+  maskedApiKey: string | null;
+  maskedAdminKey: string | null;
+  organizationId: string | null;
+  projectId: string | null;
+  model: string;
+  customDailyLimit: number | null;
+  customWeeklyLimit: number | null;
+  quotaUnit: UsageUnit;
+  resetScheduleType: ResetScheduleType;
+  resetHour: number; // 0-23
+  lastSyncAt: string | null;
+  lastError: string | null;
+  healthLatencyMs: number | null;
+  availableModelsCount: number | null;
+}
+
+export interface ProviderCredentialsInput {
+  providerId: ProviderId;
+  authMethod: AuthMethod;
+  apiKey?: string;
+  adminKey?: string;
+  organizationId?: string;
+  projectId?: string;
+  model?: string;
+  customDailyLimit?: number | null;
+  customWeeklyLimit?: number | null;
+  quotaUnit?: UsageUnit;
+  resetScheduleType?: ResetScheduleType;
+  resetHour?: number;
+}
+
+export interface UsageRecord {
+  id: number;
+  providerId: ProviderId;
+  recordedAt: string; // ISO UTC
+  requestsCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  provenance: Exclude<DataProvenance, 'unavailable'>;
+  source: 'admin_api' | 'rate_limit_header' | 'quick_chat' | 'manual_entry' | 'cloud_monitoring';
+  modelName: string | null;
+  metadataJson: string | null;
+}
+
+export interface QuotaSnapshot {
+  id?: number;
+  providerId: ProviderId;
+  capturedAt: string;
+  dailyUsed: number | null;
+  dailyLimit: number | null;
+  dailyRemaining: number | null;
+  weeklyUsed: number | null;
+  weeklyLimit: number | null;
+  weeklyRemaining: number | null;
+  unit: UsageUnit;
+  resetAt: string | null; // ISO UTC
+  provenance: DataProvenance;
+  provenanceDetail: string;
+  rawHeadersJson?: string | null;
+}
+
+export interface ProviderDashboardSummary {
+  providerId: ProviderId;
+  displayName: string;
+  status: ConnectionStatus;
+  healthLatencyMs: number | null;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  quotaUnit: UsageUnit;
+  daily: {
+    used: number | null;
+    limit: number | null;
+    remaining: number | null;
+    percentage: number | null;
+    provenance: DataProvenance;
+    provenanceNote: string;
+    nextResetAt: string | null;
+    resetScheduleLabel: string;
+  };
+  weekly: {
+    used: number | null;
+    limit: number | null;
+    remaining: number | null;
+    percentage: number | null;
+    provenance: DataProvenance;
+    provenanceNote: string;
+  };
+  tokensToday: number;
+  requestsToday: number;
+  tokensThisWeek: number;
+  requestsThisWeek: number;
+  estimatedCostThisWeekUsd: number;
+  rateLimitSnapshot: {
+    requestsLimit: number | null;
+    requestsRemaining: number | null;
+    requestsResetAt: string | null;
+    tokensLimit: number | null;
+    tokensRemaining: number | null;
+    tokensResetAt: string | null;
+  } | null;
+}
+
+export interface DailyHistoryPoint {
+  date: string; // YYYY-MM-DD in local timezone
+  label: string;
+  claude: number;
+  gemini: number;
+  codex: number;
+  total: number;
+  claudeTokens: number;
+  geminiTokens: number;
+  codexTokens: number;
+  totalTokens: number;
+  verifiedCount: number;
+  estimatedCount: number;
+}
+
+export interface WeeklyAnalyticsReport {
+  weekStartIso: string;
+  weekEndIso: string;
+  totalRequests: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  previousWeekRequests: number;
+  trendPercentage: number | null;
+  highestUsageDay: {
+    date: string;
+    label: string;
+    requests: number;
+    tokens: number;
+  } | null;
+  averageDailyRequests: number | null;
+  averageDailyTokens: number | null;
+  daysWithData: number;
+  expectedDays: number;
+  isIncomplete: boolean;
+  completenessNote: string;
+  providerBreakdown: Array<{
+    providerId: ProviderId;
+    name: string;
+    requests: number;
+    tokens: number;
+    costUsd: number;
+    sharePercentage: number;
+    provenance: DataProvenance;
+  }>;
+  dailyBreakdown: DailyHistoryPoint[];
+}
+
+export interface DashboardSnapshot {
+  generatedAt: string;
+  localTimezone: string;
+  providers: Record<ProviderId, ProviderDashboardSummary>;
+  overall: {
+    connectedCount: number;
+    healthyCount: number;
+    totalRequestsToday: number;
+    totalTokensToday: number;
+    totalRequestsThisWeek: number;
+    totalTokensThisWeek: number;
+    totalCostThisWeekUsd: number;
+    overallHealth: 'healthy' | 'degraded' | 'offline' | 'unconfigured';
+  };
+  dailyHistory: DailyHistoryPoint[];
+  weeklyReport: WeeklyAnalyticsReport;
+  recentNotifications: NotificationRecord[];
+  encryptionStatus: {
+    available: boolean;
+    mechanism: string;
+  };
+  networkOffline: boolean;
+  databaseRecovery: {
+    recovered: boolean;
+    backupPath: string | null;
+  };
+}
+
+export interface NotificationRecord {
+  id: number;
+  providerId: ProviderId | 'system';
+  category:
+    | 'daily_threshold'
+    | 'weekly_threshold'
+    | 'quota_renewed'
+    | 'connection_error'
+    | 'auth_expired'
+    | 'usage_unavailable'
+    | 'weekly_report';
+  threshold: number | null;
+  title: string;
+  message: string;
+  sentAt: string;
+  acknowledged: boolean;
+}
+
+export interface NotificationPreferences {
+  enabled: boolean;
+  dailyThresholds: number[]; // e.g., [50, 75, 90, 100]
+  weeklyThresholds: number[]; // e.g., [75, 90]
+  notifyQuotaRenewal: boolean;
+  notifyConnectionIssues: boolean;
+  notifyWeeklyReport: boolean;
+  showGenieBubble: boolean;
+  showWindowsToast: boolean;
+}
+
+export interface AppSettings {
+  genieSize: GenieSize;
+  geniePosition: { x: number; y: number; displayId?: number } | null;
+  genieAppearance: GenieAppearance;
+  animationSpeed: number; // 0.5 to 2.0
+  animationsPaused: boolean;
+  soundEffects: boolean;
+  theme: DashboardTheme;
+  launchAtStartup: boolean;
+  alwaysOnTop: boolean;
+  transparency: number; // 0.5 to 1.0
+  language: SupportedLanguage;
+  refreshIntervalMinutes: number; // 1, 5, 15, 30, 60
+  notifications: NotificationPreferences;
+  mascotMinimized: boolean;
+}
+
+export interface ChatMessage {
+  id: number;
+  providerId: ProviderId;
+  role: 'user' | 'assistant';
+  content: string;
+  tokensUsed: number;
+  modelName: string | null;
+  createdAt: string;
+}
+
+export interface MascotEventPayload {
+  animation?: GenieAnimationState;
+  bubbleText?: string;
+  bubbleDurationMs?: number;
+  sound?: 'chime' | 'heart' | 'notify' | 'celebrate' | 'sleep' | 'wake' | 'goodbye';
+}
+
+export interface ManualUsageEntryInput {
+  providerId: ProviderId;
+  requestsCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd?: number;
+  modelName?: string;
+}
+
+export interface GenieIPCBridge {
+  // Settings
+  getSettings: () => Promise<AppSettings>;
+  updateSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;
+  // Providers
+  getProviderConfigs: () => Promise<Record<ProviderId, ProviderConnectionConfig>>;
+  saveProviderConnection: (
+    input: ProviderCredentialsInput
+  ) => Promise<{ success: boolean; config: ProviderConnectionConfig; message: string }>;
+  disconnectProvider: (providerId: ProviderId) => Promise<{ success: boolean }>;
+  testProviderConnection: (
+    providerId: ProviderId
+  ) => Promise<{ success: boolean; latencyMs: number | null; message: string }>;
+  syncAllProviders: () => Promise<DashboardSnapshot>;
+  syncProvider: (providerId: ProviderId) => Promise<DashboardSnapshot>;
+  // Dashboard & Analytics
+  getDashboardSnapshot: () => Promise<DashboardSnapshot>;
+  logManualUsage: (input: ManualUsageEntryInput) => Promise<DashboardSnapshot>;
+  exportReport: (format: 'json' | 'csv') => Promise<{ success: boolean; filePath?: string }>;
+  clearUsageHistory: () => Promise<{ success: boolean }>;
+  resetDatabase: () => Promise<{ success: boolean }>;
+  // Notifications
+  acknowledgeNotifications: () => Promise<void>;
+  sendTestNotification: () => Promise<void>;
+  // Quick AI Chat
+  getChatHistory: (providerId: ProviderId) => Promise<ChatMessage[]>;
+  sendChatMessage: (
+    providerId: ProviderId,
+    prompt: string
+  ) => Promise<{
+    success: boolean;
+    reply?: ChatMessage;
+    error?: string;
+    usageRecorded?: { inputTokens: number; outputTokens: number };
+  }>;
+  clearChatHistory: (providerId: ProviderId) => Promise<void>;
+  // Window & Mascot Controls
+  openDashboard: (tab?: DashboardTab) => Promise<void>;
+  closeDashboard: () => Promise<void>;
+  minimizeDashboard: () => Promise<void>;
+  openContextMenu: () => Promise<void>;
+  setMascotIgnoreMouse: (ignore: boolean) => void;
+  moveMascotBy: (deltaX: number, deltaY: number) => void;
+  finishMascotDrag: () => Promise<{ x: number; y: number; displayId?: number }>;
+  triggerMascotAnimation: (payload: MascotEventPayload) => Promise<void>;
+  requestAppQuit: () => Promise<void>;
+  openExternalUrl: (url: string) => Promise<void>;
+  // Event listeners
+  onSettingsUpdated: (cb: (settings: AppSettings) => void) => () => void;
+  onDashboardUpdated: (cb: (snapshot: DashboardSnapshot) => void) => () => void;
+  onDashboardTabChanged: (cb: (tab: DashboardTab) => void) => () => void;
+  onMascotEvent: (cb: (event: MascotEventPayload) => void) => () => void;
+}
