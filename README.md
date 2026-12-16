@@ -105,7 +105,7 @@ npm.cmd install
 # 2. Run in development mode (Vite HMR + esbuild watch + Electron)
 npm.cmd run dev
 
-# 3. Typecheck and run all automated tests (31 tests across 4 suites)
+# 3. Typecheck and run all automated tests (38 tests across 5 suites)
 npm.cmd run typecheck
 npm.cmd test
 

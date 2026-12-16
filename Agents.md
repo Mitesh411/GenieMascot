@@ -7,11 +7,11 @@ This document is the authoritative context guide for AI coding agents and human 
 ## 1. Project Snapshot
 
 - **App Type:** Windows Desktop Application (`.exe` NSIS Installer + Standalone Portable `.exe`)
-- **Runtime & UI:** Electron `33.x`, React `18`, TypeScript `5.7`, Vite `6`, Tailwind CSS `3`, Framer Motion `11`, Recharts `2`, Lucide React
+- **Runtime & UI:** Electron `45.x`, React `18`, TypeScript `5.7`, Vite `8`, Tailwind CSS `3`, Framer Motion `11`, Recharts `2`, Lucide React
 - **Main/Preload Bundler:** `esbuild` via `scripts/build-electron.mjs` (CommonJS output in `dist-electron/`)
 - **Database:** SQLite3 compiled to WebAssembly (`sql.js 1.12.0`) — zero native C++ rebuilds required; persisted atomically to `%APPDATA%\AI Genie Mascot\genie-data.sqlite`
-- **Validation & Security:** `zod`, Electron `safeStorage` (Windows DPAPI), sandboxed `contextBridge` preload
-- **Testing:** Vitest (`tests/*.test.ts` — 4 suites, 31 tests)
+- **Validation & Security:** `zod` `4.x`, Electron `safeStorage` (Windows DPAPI), sandboxed `contextBridge` preload
+- **Testing:** Vitest `5` (`tests/*.test.ts` — 5 suites, 38 tests)
 - **Packaging:** `electron-builder` (`release/AI-Genie-Mascot-1.0.0-Setup.exe`, `release/AI-Genie-Mascot-1.0.0-Portable.exe`, `release/win-unpacked/AI Genie Mascot.exe`)
 
 ---
@@ -160,13 +160,11 @@ Update all four layers in lockstep:
 ## 6. Known Open Audit Backlog (Reference)
 
 See [`CODE_REVIEW_AUDIT_REPORT.md`](CODE_REVIEW_AUDIT_REPORT.md) for full details and line numbers. High-priority open items queued for the next engineering sprint:
-- **P0 (`BUG-01`):** Replace `settingsManager = new SettingsManager(db)` in `database:reset` (`src/main/index.ts`) with `settingsManager.reload()` so `WindowManager` and `NotificationManager` don't keep stale references.
-- **P0 (`SEC-02`):** Enforce strict production CSP via `webRequest.onHeadersReceived` (remove `'unsafe-inline'` in `script-src` and strip `localhost:5173` when `app.isPackaged`).
 - **P0 (`SEC-03`):** Restrict deterministic AES fallback in `CredentialVault.ts` to test environments only; render `snapshot.encryptionStatus.mechanism` dynamically in `DashboardApp.tsx`.
 - **P1 (`BUG-02`):** Fix `DatabaseService.getChatMessages()` SQL (`ORDER BY created_at DESC LIMIT ?` then reverse) so chats > 60 messages show the newest turns.
 - **P1 (`BUG-03`):** Prevent `ConnectionsTab.tsx` from resetting unsaved form edits when background polling refreshes `configs`.
-- **P1 (`SEC-01` / `SEC-04` / `SEC-05`):** Upgrade `zod`, `electron`, `electron-builder`, `vitest`; add `ya29.*` Google OAuth redaction in `Logger.ts`; add `event.senderFrame` verification + Zod validation on remaining IPC channels.
-- **P1 (`PERF-01`):** Debounce async SQLite `persist()` writes with synchronous flush on shutdown/crash.
+- **P1 (`SEC-04` / `SEC-05`):** Add `ya29.*` Google OAuth redaction in `Logger.ts`; add `event.senderFrame` verification + Zod validation on remaining IPC channels.
+- **Fixed:** `BUG-01` (`SettingsManager.reload()` on reset), `SEC-01` (zod 4 / Electron 45 / electron-builder 26 / Vitest 5, `tar` override), `SEC-02` (strict CSP in `src/shared/csp.ts`, dev-only relaxation via `vite.config.ts`), `PERF-01` (debounced async `schedulePersist()`; `persist()` is the synchronous flush). Regression tests in `tests/audit-fixes.test.ts`.
 
 ---
 

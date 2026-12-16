@@ -80,6 +80,14 @@ export class DatabaseService {
   private recoveredFromCorruption = false;
   private corruptionBackupPath: string | null = null;
 
+  /** Debounce window for coalescing rapid writes into one disk flush. */
+  public static readonly PERSIST_DEBOUNCE_MS = 500;
+  private static readonly PERSIST_RETRY_MS = 5000;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private asyncWriteInFlight = false;
+  private dirtyVersion = 0;
+  private committedVersion = 0;
+
   public getRecoveryStatus(): { recovered: boolean; backupPath: string | null } {
     return {
       recovered: this.recoveredFromCorruption,
@@ -161,6 +169,7 @@ export class DatabaseService {
     this.corruptionBackupPath = null;
     this.runMigrations();
     this.seedDefaults();
+    this.markDirty();
     this.persist();
     logger.info('Database', 'Database reset to clean initial state by user');
   }
@@ -301,8 +310,83 @@ export class DatabaseService {
     }
   }
 
-  public persist(): void {
+  // --- Persistence (PERF-01: debounced async flush + synchronous flush on demand) ---
+
+  /** Records that the in-memory database has changed since the last disk commit. */
+  private markDirty(): void {
+    this.dirtyVersion++;
+  }
+
+  /**
+   * Coalesces rapid writes into a single asynchronous disk flush after
+   * `PERSIST_DEBOUNCE_MS`. Call `persist()` (synchronous) on shutdown / crash.
+   */
+  public schedulePersist(): void {
     if (!this.dbFilePath || !this.db) return;
+    this.markDirty();
+    // If an async write is in flight it re-arms the timer on completion.
+    if (this.persistTimer || this.asyncWriteInFlight) return;
+    this.armPersistTimer(DatabaseService.PERSIST_DEBOUNCE_MS);
+  }
+
+  /** True when in-memory changes have not yet been committed to disk. */
+  public hasPendingWrites(): boolean {
+    return this.dirtyVersion !== this.committedVersion;
+  }
+
+  private armPersistTimer(delayMs: number): void {
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void this.flushAsync();
+    }, delayMs);
+    // Never keep the process (or a test runner) alive just for a pending flush.
+    this.persistTimer.unref?.();
+  }
+
+  private clearPersistTimer(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+  }
+
+  private async flushAsync(): Promise<void> {
+    if (!this.dbFilePath || !this.db || !this.hasPendingWrites()) return;
+    const targetPath = this.dbFilePath;
+    const version = this.dirtyVersion;
+    const tmpPath = `${targetPath}.async.tmp`;
+    let retryDelay = DatabaseService.PERSIST_DEBOUNCE_MS;
+
+    this.asyncWriteInFlight = true;
+    try {
+      const data = this.db.export();
+      await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+      await fs.promises.writeFile(tmpPath, Buffer.from(data));
+      if (this.committedVersion >= version || this.dbFilePath !== targetPath) {
+        // A synchronous flush already committed newer (or equal) data while we were writing.
+        await fs.promises.rm(tmpPath, { force: true });
+      } else {
+        // renameSync runs on the main thread, so it can never interleave with persist().
+        fs.renameSync(tmpPath, targetPath);
+        this.committedVersion = version;
+      }
+    } catch (err) {
+      retryDelay = DatabaseService.PERSIST_RETRY_MS;
+      logger.error('Database', 'Failed to asynchronously persist SQLite file', err);
+    } finally {
+      this.asyncWriteInFlight = false;
+      if (this.db && this.hasPendingWrites()) {
+        this.armPersistTimer(retryDelay);
+      }
+    }
+  }
+
+  /** Synchronous, atomic flush. Used on init, reset, settings writes, shutdown and crash. */
+  public persist(): void {
+    this.clearPersistTimer();
+    if (!this.dbFilePath || !this.db) return;
+    const version = this.dirtyVersion;
     try {
       const dir = path.dirname(this.dbFilePath);
       fs.mkdirSync(dir, { recursive: true });
@@ -310,6 +394,7 @@ export class DatabaseService {
       const tmpPath = `${this.dbFilePath}.tmp`;
       fs.writeFileSync(tmpPath, Buffer.from(data));
       fs.renameSync(tmpPath, this.dbFilePath);
+      this.committedVersion = version;
     } catch (err) {
       logger.error('Database', 'Failed to persist SQLite file', err);
     }
@@ -317,6 +402,7 @@ export class DatabaseService {
 
   public close(): void {
     this.persist();
+    this.clearPersistTimer();
     if (this.db) {
       this.db.close();
       this.db = null;
@@ -347,6 +433,8 @@ export class DatabaseService {
        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       [key, JSON.stringify(value), new Date().toISOString()]
     );
+    // User settings are low-frequency & must survive a crash: flush synchronously.
+    this.markDirty();
     this.persist();
   }
 
@@ -418,7 +506,7 @@ export class DatabaseService {
         row.providerId,
       ]
     );
-    this.persist();
+    this.schedulePersist();
   }
 
   private mapProviderRow(obj: Record<string, unknown>): StoredProviderRow {
@@ -469,7 +557,7 @@ export class DatabaseService {
     );
     const idResult = db.exec('SELECT last_insert_rowid() as id');
     const id = Number(idResult[0]?.values[0]?.[0] ?? 0);
-    this.persist();
+    this.schedulePersist();
     return id;
   }
 
@@ -506,7 +594,7 @@ export class DatabaseService {
         ]
       );
     }
-    this.persist();
+    this.schedulePersist();
   }
 
   public getUsageRecordsSince(sinceIso: string, providerId?: ProviderId): UsageRecord[] {
@@ -544,7 +632,7 @@ export class DatabaseService {
   public clearProviderQuotaSnapshots(providerId: ProviderId): void {
     const db = this.ensureDb();
     db.run('DELETE FROM quota_snapshots WHERE provider_id = ?', [providerId]);
-    this.persist();
+    this.schedulePersist();
   }
 
   public clearAllUsageData(): void {
@@ -552,7 +640,7 @@ export class DatabaseService {
     db.run('DELETE FROM usage_records');
     db.run('DELETE FROM quota_snapshots');
     db.run('DELETE FROM notification_history');
-    this.persist();
+    this.schedulePersist();
   }
 
   // --- Quota Snapshots ---
@@ -585,7 +673,7 @@ export class DatabaseService {
       )`,
       [snapshot.providerId, snapshot.providerId]
     );
-    this.persist();
+    this.schedulePersist();
   }
 
   public getLatestQuotaSnapshot(providerId: ProviderId): QuotaSnapshot | null {
@@ -652,7 +740,7 @@ export class DatabaseService {
     );
     const idResult = db.exec('SELECT last_insert_rowid() as id');
     const id = Number(idResult[0]?.values[0]?.[0] ?? 0);
-    this.persist();
+    this.schedulePersist();
     return {
       id,
       providerId: notif.providerId,
@@ -695,7 +783,7 @@ export class DatabaseService {
   public acknowledgeAllNotifications(): void {
     const db = this.ensureDb();
     db.run('UPDATE notification_history SET acknowledged = 1 WHERE acknowledged = 0');
-    this.persist();
+    this.schedulePersist();
   }
 
   // --- Chat Messages ---
@@ -708,7 +796,7 @@ export class DatabaseService {
     );
     const idResult = db.exec('SELECT last_insert_rowid() as id');
     const id = Number(idResult[0]?.values[0]?.[0] ?? 0);
-    this.persist();
+    this.schedulePersist();
     return { id, ...msg };
   }
 
@@ -741,6 +829,6 @@ export class DatabaseService {
   public clearChatMessages(providerId: ProviderId): void {
     const db = this.ensureDb();
     db.run('DELETE FROM chat_messages WHERE provider_id = ?', [providerId]);
-    this.persist();
+    this.schedulePersist();
   }
 }

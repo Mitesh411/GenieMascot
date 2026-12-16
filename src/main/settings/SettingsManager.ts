@@ -34,8 +34,22 @@ export class SettingsManager {
   private current: AppSettings;
 
   constructor(private db: DatabaseService) {
+    this.current = this.loadFromDb();
+  }
+
+  private loadFromDb(): AppSettings {
     const saved = this.db.getSetting<Partial<AppSettings>>(SETTINGS_KEY);
-    this.current = this.mergeSettings(DEFAULT_SETTINGS, saved ?? {});
+    return this.mergeSettings(DEFAULT_SETTINGS, saved ?? {});
+  }
+
+  /**
+   * Re-reads persisted settings in place (e.g. after `database:reset`), keeping this
+   * instance's identity so WindowManager / NotificationManager / MenuAndTray never
+   * hold a stale reference.
+   */
+  public reload(): AppSettings {
+    this.current = this.loadFromDb();
+    return this.get();
   }
 
   private mergeSettings(base: AppSettings, partial: Partial<AppSettings>): AppSettings {

@@ -11,6 +11,7 @@ import type {
   ProviderId,
 } from '@shared/types';
 import { providerIdSchema } from '@shared/schemas';
+import { PRODUCTION_CSP_HEADER } from '@shared/csp';
 import { DatabaseService } from '@main/database/DatabaseService';
 import { CredentialVault } from '@main/security/CredentialVault';
 import { logger } from '@main/security/Logger';
@@ -102,6 +103,7 @@ function restartPollingScheduler(): void {
   powerMonitor.on('suspend', () => {
     logger.info('Power', 'System entering sleep; pausing background polling');
     pollingController?.handleSuspend();
+    db?.persist(); // flush any debounced writes before sleep
   });
 
   powerMonitor.on('resume', () => {
@@ -257,10 +259,15 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('database:reset', () => {
     db.resetDatabase();
-    settingsManager = new SettingsManager(db);
+    // Reload in place so WindowManager, NotificationManager & MenuAndTray (which hold
+    // this same instance) immediately see reset defaults and all subsequent updates.
+    const defaults = settingsManager.reload();
     const snapshot = analyticsEngine.buildDashboardSnapshot();
     windowManager.broadcastDashboard(snapshot);
-    windowManager.applySettingsToWindows(settingsManager.get());
+    windowManager.applySettingsToWindows(defaults);
+    menuAndTray.refreshTrayMenu();
+    applyStartupSetting(defaults.launchAtStartup);
+    restartPollingScheduler();
     return { success: true };
   });
 
@@ -388,6 +395,21 @@ async function bootstrap(): Promise<void> {
     callback(false);
   });
 
+  // SEC-02: Enforce strict production CSP as a response header in packaged builds
+  // (no 'unsafe-inline' scripts, no localhost dev-server origins).
+  if (app.isPackaged) {
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      const responseHeaders = { ...(details.responseHeaders ?? {}) };
+      for (const key of Object.keys(responseHeaders)) {
+        if (key.toLowerCase() === 'content-security-policy') {
+          delete responseHeaders[key];
+        }
+      }
+      responseHeaders['Content-Security-Policy'] = [PRODUCTION_CSP_HEADER];
+      callback({ responseHeaders });
+    });
+  }
+
   db = new DatabaseService();
   await db.init(path.join(userDataDir, 'genie-data.sqlite'));
 
@@ -477,6 +499,15 @@ app.on('before-quit', (event) => {
   if (!quitInProgress) {
     event.preventDefault();
     void performGracefulQuit();
+  }
+});
+
+app.on('will-quit', () => {
+  // Final safety net: synchronously flush any debounced SQLite writes.
+  try {
+    db?.persist();
+  } catch {
+    // best-effort persistence
   }
 });
 
