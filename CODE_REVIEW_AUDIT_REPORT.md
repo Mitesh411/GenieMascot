@@ -220,9 +220,9 @@ Findings are evaluated strictly on trust boundaries, reachable inputs, and concr
 | `recharts` (prod) | `^2.15.0` | Deprecated v2 branch (`npm warn` during install); large bundle | Plan migration to Recharts v3 or lazy-load chart components. |
 | ~~`esbuild` (dev)~~ ✅ **FIXED** | ~~`^0.24.2`~~ → `^0.28.2` | ~~**Moderate CVE** (dev server)~~ | ~~Upgrade to `esbuild@^0.25+` / `0.28.2`.~~ |
 | ~~`package.json` `build.win`~~ ✅ **FIXED** | ~~`signAndEditExecutable: false`~~ → `true` | ~~Unsigned binaries; `.exe` icon resource skipped~~ | ~~Enable Authenticode signing + `signAndEditExecutable: true` in CI.~~ |
-| `package.json` `build.files` | Includes `sql-wasm.wasm` + `extraResources` | Duplicate ~650 KB WASM copy in ASAR & resources | Remove `node_modules/sql.js/dist/sql-wasm.wasm` from `files`. |
+| ~~`package.json` `build.files`~~ ✅ **FIXED** | ~~Includes `sql-wasm.wasm` + `extraResources`~~ → `sql-wasm.wasm` only in `extraResources` (`!node_modules/sql.js/dist/*.wasm`, `!**/*.map`) | ~~Duplicate ~650 KB WASM copy in ASAR & resources~~ | ~~Remove `node_modules/sql.js/dist/sql-wasm.wasm` from `files`.~~ |
 | `tsconfig.json` | `noUnusedLocals: false` | Suppresses dead-code detection | Set `noUnusedLocals: true` and `noUnusedParameters: true`. |
-| `scripts/build-electron.mjs` | `sourcemap: true` | Production `.js.map` files bundled inside `dist-electron` | Set `sourcemap: isWatch` (or exclude `*.map` in `package.json` `build.files`) for cleaner production packages. |
+| ~~`scripts/build-electron.mjs`~~ ✅ **FIXED** | ~~`sourcemap: true`~~ → `sourcemap: isWatch` | ~~Production `.js.map` files bundled inside `dist-electron`~~ | ~~Set `sourcemap: isWatch` (or exclude `*.map` in `package.json` `build.files`) for cleaner production packages.~~ |
 
 ---
 

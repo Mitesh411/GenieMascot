@@ -8,6 +8,8 @@ import type {
   MascotEventPayload,
   ProviderCredentialsInput,
   ProviderId,
+  UpdateChannel,
+  UpdateState,
 } from '@shared/types';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -68,11 +70,20 @@ const api: GenieIPCBridge = {
   requestAppQuit: () => ipcRenderer.invoke('app:request-quit'),
   openExternalUrl: (url: string) => ipcRenderer.invoke('app:open-external', url),
 
+  // Auto-Updater & What's New
+  getUpdateState: () => ipcRenderer.invoke('updater:get-state'),
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  downloadUpdate: () => ipcRenderer.invoke('updater:download'),
+  installUpdate: () => ipcRenderer.invoke('updater:install'),
+  setUpdateChannel: (channel: UpdateChannel) => ipcRenderer.invoke('updater:set-channel', channel),
+  dismissWhatsNew: () => ipcRenderer.invoke('updater:dismiss-whats-new'),
+
   // Event Subscriptions
   onSettingsUpdated: (cb) => subscribe<AppSettings>('event:settings-updated', cb),
   onDashboardUpdated: (cb) => subscribe<DashboardSnapshot>('event:dashboard-updated', cb),
   onDashboardTabChanged: (cb) => subscribe<DashboardTab>('event:dashboard-tab', cb),
   onMascotEvent: (cb) => subscribe<MascotEventPayload>('event:mascot', cb),
+  onUpdateStateChanged: (cb) => subscribe<UpdateState>('event:update-state', cb),
 };
 
 contextBridge.exposeInMainWorld('genieAPI', api);

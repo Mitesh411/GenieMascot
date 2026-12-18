@@ -133,3 +133,31 @@ describe('SEC-02: strict production Content-Security-Policy', () => {
     expect(match?.[1]).toBe(PRODUCTION_CSP);
   });
 });
+
+describe('R-10 / PERF-04: package hygiene (single sql-wasm.wasm, no production sourcemaps)', () => {
+  const root = path.resolve(__dirname, '..');
+
+  it('ships sql-wasm.wasm only once via extraResources and excludes wasm & sourcemaps from app.asar', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    const files: string[] = pkg.build.files;
+    const extraResources: Array<{ from: string; to: string }> = pkg.build.extraResources;
+
+    expect(files).not.toContain('node_modules/sql.js/dist/sql-wasm.wasm');
+    expect(files).toContain('!node_modules/sql.js/dist/*.wasm');
+    expect(files).toContain('!**/*.map');
+
+    expect(extraResources).toContainEqual({
+      from: 'node_modules/sql.js/dist/sql-wasm.wasm',
+      to: 'sql-wasm.wasm',
+    });
+  });
+
+  it('disables production sourcemaps in esbuild and Vite configs', () => {
+    const buildElectron = fs.readFileSync(path.join(root, 'scripts', 'build-electron.mjs'), 'utf8');
+    expect(buildElectron).toContain('sourcemap: isWatch');
+    expect(buildElectron).not.toMatch(/sourcemap:\s*true/);
+
+    const viteConfig = fs.readFileSync(path.join(root, 'vite.config.ts'), 'utf8');
+    expect(viteConfig).toMatch(/sourcemap:\s*false/);
+  });
+});

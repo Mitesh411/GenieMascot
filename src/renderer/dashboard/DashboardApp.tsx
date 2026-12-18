@@ -15,6 +15,8 @@ import {
   X,
   ShieldCheck,
   Sparkles,
+  Download,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -23,6 +25,8 @@ import type {
   ManualUsageEntryInput,
   ProviderConnectionConfig,
   ProviderId,
+  UpdateChannel,
+  UpdateState,
 } from '@shared/types';
 import { t } from '@shared/i18n';
 import { OverviewTab } from './components/OverviewTab';
@@ -30,12 +34,15 @@ import { AnalyticsTab } from './components/AnalyticsTab';
 import { ConnectionsTab } from './components/ConnectionsTab';
 import { QuickChatTab } from './components/QuickChatTab';
 import { SettingsTab } from './components/SettingsTab';
+import { WhatsNewModal } from './components/WhatsNewModal';
 
 export const DashboardApp: React.FC = () => {
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [configs, setConfigs] = useState<Record<ProviderId, ProviderConnectionConfig> | null>(null);
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [showWhatsNewManual, setShowWhatsNewManual] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [, setClockTick] = useState(0);
 
@@ -48,14 +55,16 @@ export const DashboardApp: React.FC = () => {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [s, snap, cfgs] = await Promise.all([
+    const [s, snap, cfgs, upd] = await Promise.all([
       window.genieAPI.getSettings(),
       window.genieAPI.getDashboardSnapshot(),
       window.genieAPI.getProviderConfigs(),
+      window.genieAPI.getUpdateState(),
     ]);
     setSettings(s);
     setSnapshot(snap);
     setConfigs(cfgs);
+    setUpdateState(upd);
   }, []);
 
   useEffect(() => {
@@ -71,11 +80,15 @@ export const DashboardApp: React.FC = () => {
     const unsubTab = window.genieAPI.onDashboardTabChanged((tab) => {
       setActiveTab(tab);
     });
+    const unsubUpdate = window.genieAPI.onUpdateStateChanged((upd) => {
+      setUpdateState(upd);
+    });
 
     return () => {
       unsubSettings();
       unsubDash();
       unsubTab();
+      unsubUpdate();
     };
   }, [loadAll]);
 
@@ -287,6 +300,40 @@ export const DashboardApp: React.FC = () => {
               </span>
             </div>
           )}
+          {updateState && (updateState.status === 'available' || updateState.status === 'downloading' || updateState.status === 'downloaded') && (
+            <div className="rounded-2xl border border-cyan-500/40 bg-cyan-950/35 px-4 py-2.5 text-xs text-cyan-100 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>
+                  {updateState.status === 'downloaded'
+                    ? `Update v${updateState.availableVersion} Ready:`
+                    : updateState.status === 'downloading'
+                      ? `Downloading v${updateState.availableVersion} (${updateState.downloadPercent ?? 0}%)...`
+                      : `Signed Update v${updateState.availableVersion} Available (${updateState.channel}):`}
+                </strong>{' '}
+                {updateState.releaseNotes[0] ?? 'Includes the latest security and feature improvements.'}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {updateState.status === 'available' && (
+                  <button
+                    type="button"
+                    onClick={() => void window.genieAPI.downloadUpdate().then(setUpdateState)}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-cyan-500 text-slate-950 font-semibold hover:bg-cyan-400 transition"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download
+                  </button>
+                )}
+                {updateState.status === 'downloaded' && (
+                  <button
+                    type="button"
+                    onClick={() => void window.genieAPI.installUpdate()}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 transition"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Restart &amp; Install
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {!snapshot || !settings ? (
             <div className="h-full flex items-center justify-center text-sm text-slate-400">
               Summoning Genie Dashboard...
@@ -337,8 +384,25 @@ export const DashboardApp: React.FC = () => {
                 {activeTab === 'settings' && (
                   <SettingsTab
                     settings={settings}
+                    updateState={updateState}
                     isDark={isDark}
                     onUpdate={handleUpdateSettings}
+                    onCheckForUpdates={async () => {
+                      const upd = await window.genieAPI.checkForUpdates();
+                      setUpdateState(upd);
+                    }}
+                    onDownloadUpdate={async () => {
+                      const upd = await window.genieAPI.downloadUpdate();
+                      setUpdateState(upd);
+                    }}
+                    onInstallUpdate={async () => {
+                      await window.genieAPI.installUpdate();
+                    }}
+                    onChangeUpdateChannel={async (channel: UpdateChannel) => {
+                      const upd = await window.genieAPI.setUpdateChannel(channel);
+                      setUpdateState(upd);
+                    }}
+                    onOpenWhatsNew={() => setShowWhatsNewManual(true)}
                     onTestNotification={() => window.genieAPI.sendTestNotification()}
                     onClearHistory={async () => {
                       await window.genieAPI.clearUsageHistory();
@@ -355,6 +419,25 @@ export const DashboardApp: React.FC = () => {
           )}
         </main>
       </div>
+
+      {/* Genie "What's New" Release Notes Panel */}
+      <AnimatePresence>
+        {updateState && (updateState.whatsNewPending || showWhatsNewManual) && (
+          <WhatsNewModal
+            version={updateState.whatsNewVersion}
+            channel={updateState.channel}
+            notes={updateState.whatsNewNotes}
+            signedFeedVerified={updateState.signedFeedVerified}
+            isDark={isDark}
+            onDismiss={() => {
+              setShowWhatsNewManual(false);
+              if (updateState.whatsNewPending) {
+                void window.genieAPI.dismissWhatsNew().then(setUpdateState);
+              }
+            }}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 };

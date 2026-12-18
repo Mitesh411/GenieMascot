@@ -11,6 +11,10 @@ import {
   PartyPopper,
   Brain,
   Volume2,
+  Download,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -18,12 +22,20 @@ import type {
   GenieAppearance,
   GenieSize,
   SupportedLanguage,
+  UpdateChannel,
+  UpdateState,
 } from '@shared/types';
 
 interface Props {
   settings: AppSettings;
+  updateState: UpdateState | null;
   isDark: boolean;
   onUpdate: (partial: Partial<AppSettings>) => Promise<void>;
+  onCheckForUpdates: () => Promise<void>;
+  onDownloadUpdate: () => Promise<void>;
+  onInstallUpdate: () => Promise<void>;
+  onChangeUpdateChannel: (channel: UpdateChannel) => Promise<void>;
+  onOpenWhatsNew: () => void;
   onTestNotification: () => Promise<void>;
   onClearHistory: () => Promise<void>;
   onResetDatabase: () => Promise<void>;
@@ -58,8 +70,14 @@ const APPEARANCE_CARDS: Array<{
 
 export const SettingsTab: React.FC<Props> = ({
   settings,
+  updateState,
   isDark,
   onUpdate,
+  onCheckForUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
+  onChangeUpdateChannel,
+  onOpenWhatsNew,
   onTestNotification,
   onClearHistory,
   onResetDatabase,
@@ -401,6 +419,136 @@ export const SettingsTab: React.FC<Props> = ({
             </label>
           ))}
         </div>
+      </div>
+
+      {/* Auto-Updates & Release Channel (R-08) */}
+      <div className={`rounded-2xl border p-4 space-y-4 ${cardBg}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <h3 className="text-sm font-semibold">Updates &amp; Release Channel</h3>
+            {updateState && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                v{updateState.currentVersion}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenWhatsNew}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-indigo-400 border border-indigo-500/35 hover:bg-indigo-500/10 transition"
+            >
+              <Sparkles className="w-3.5 h-3.5" /> What&apos;s New
+            </button>
+            <button
+              type="button"
+              disabled={updateState?.status === 'checking' || updateState?.status === 'downloading'}
+              onClick={() => void onCheckForUpdates()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-500/15 text-cyan-400 border border-cyan-500/35 hover:bg-cyan-500/25 disabled:opacity-50 transition"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${updateState?.status === 'checking' ? 'animate-spin' : ''}`}
+              />
+              {updateState?.status === 'checking' ? 'Checking...' : 'Check for Updates'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+          <div>
+            <label className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
+              Signed Update Channel
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {(['stable', 'beta'] as UpdateChannel[]).map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => void onChangeUpdateChannel(ch)}
+                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition text-left ${
+                    settings.updateChannel === ch
+                      ? 'border-cyan-400 bg-cyan-500/15 text-cyan-400'
+                      : isDark
+                        ? 'border-slate-700 bg-slate-950/60 text-slate-300'
+                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <div className="capitalize">{ch}</div>
+                  <div className="text-[10px] font-normal opacity-75">
+                    {ch === 'stable' ? 'Verified GA builds' : 'Early previews'}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label
+            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs cursor-pointer ${
+              isDark ? 'border-slate-700/60 bg-slate-950/50' : 'border-slate-200 bg-slate-50'
+            }`}
+          >
+            <div>
+              <div className="font-medium">Automatically check for updates</div>
+              <div className={`text-[11px] ${mutedText}`}>
+                Verifies Authenticode signatures before installing
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.autoCheckUpdates}
+              onChange={(e) => void onUpdate({ autoCheckUpdates: e.target.checked })}
+              className="accent-cyan-400 w-4 h-4"
+            />
+          </label>
+        </div>
+
+        {updateState && (
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              isDark ? 'border-slate-700/60 bg-slate-950/50' : 'border-slate-200 bg-slate-50'
+            }`}
+          >
+            <span className={mutedText}>
+              {updateState.status === 'available' &&
+                `Update v${updateState.availableVersion} is ready to download from the signed ${updateState.channel} feed.`}
+              {updateState.status === 'downloading' &&
+                `Downloading v${updateState.availableVersion}... ${updateState.downloadPercent ?? 0}%`}
+              {updateState.status === 'downloaded' &&
+                `Signed update v${updateState.availableVersion} downloaded and ready to install.`}
+              {updateState.status === 'not_available' &&
+                `You're up to date on the ${updateState.channel} channel.`}
+              {updateState.status === 'unsupported' &&
+                'Auto-updates activate automatically in installed Windows releases (disabled in dev/portable mode).'}
+              {updateState.status === 'error' &&
+                `Update check failed: ${updateState.error ?? 'Unknown error'}`}
+              {(updateState.status === 'idle' || updateState.status === 'checking') &&
+                `Signed ${updateState.channel} feed ready${
+                  updateState.lastCheckedAt
+                    ? ` · Last checked ${new Date(updateState.lastCheckedAt).toLocaleTimeString()}`
+                    : ''
+                }`}
+            </span>
+            {updateState.status === 'available' && (
+              <button
+                type="button"
+                onClick={() => void onDownloadUpdate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500 text-slate-950 font-semibold hover:bg-cyan-400 transition"
+              >
+                <Download className="w-3.5 h-3.5" /> Download Update
+              </button>
+            )}
+            {updateState.status === 'downloaded' && (
+              <button
+                type="button"
+                onClick={() => void onInstallUpdate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Restart &amp; Install
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Data Management */}

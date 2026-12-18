@@ -26,6 +26,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     showWindowsToast: true,
   },
   mascotMinimized: false,
+  updateChannel: 'stable',
+  autoCheckUpdates: true,
+  lastSeenVersion: null,
 };
 
 const SETTINGS_KEY = 'user_app_settings_v1';

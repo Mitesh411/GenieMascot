@@ -36,6 +36,9 @@ const DEFAULT_LOCAL_SETTINGS: AppSettings = {
     showWindowsToast: true,
   },
   mascotMinimized: false,
+  updateChannel: 'stable',
+  autoCheckUpdates: true,
+  lastSeenVersion: null,
 };
 
 export const MascotApp: React.FC = () => {

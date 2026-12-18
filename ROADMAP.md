@@ -91,9 +91,9 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 |---|---|---|---|
 | R-06 | **GitHub Actions CI:** `typecheck → lint → test --coverage → npm audit → build → package` on `windows-latest` | Every change is checked before release | M |
 | ~~R-07~~ ✅ **FIXED** | ~~**Authenticode signing** (Azure Trusted Signing or EV certificate) and turn `signAndEditExecutable` back on (`SEC-06`)~~ | ~~No SmartScreen warnings; users can verify who published the build~~ | ~~M~~ |
-| R-08 | **Auto-update** through `electron-updater`, with stable and beta channels, signed update feeds and a "What's new" panel the Genie presents | Users stay on secure builds; release notes become part of the experience | M |
+| ~~R-08~~ ✅ **FIXED** | ~~**Auto-update** through `electron-updater`, with stable and beta channels, signed update feeds and a "What's new" panel the Genie presents~~ | ~~Users stay on secure builds; release notes become part of the experience~~ | ~~M~~ |
 | R-09 | ESLint (with react-hooks and security plugins), Prettier, `noUnusedLocals`, `@vitest/coverage-v8` with a coverage floor (`QUAL-01`, `QUAL-02`) | Fewer regressions; dead code removed | S |
-| R-10 | Package hygiene: ship one copy of `sql-wasm.wasm`, no production sourcemaps (`PERF-04`) | ~650 KB smaller installer | S |
+| ~~R-10~~ ✅ **FIXED** | ~~Package hygiene: ship one copy of `sql-wasm.wasm`, no production sourcemaps (`PERF-04`)~~ | ~~650 KB smaller installer~~ | ~~S~~ |
 
 ### Epic 1.3 — First-run quality
 | ID | Item | Value | Effort |
@@ -183,7 +183,7 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 | Rank | Item | Reach | Impact | Confidence | Effort | Why now |
 |---|---|---|---|---|---|---|
 | 1 | R-01…R-05 Blockers | All users | Critical | High | S–M | GA cannot ship without them |
-| 2 | ~~R-07~~ ✅ + R-08 Signing + auto-update | All users | High | High | M | Installs stop failing; fixes actually reach users |
+| 2 | ~~R-07~~ ✅ + ~~R-08~~ ✅ Signing + auto-update | All users | High | High | M | Installs stop failing; fixes actually reach users |
 | 3 | R-11 Live model catalog | All new users | High | High | M | Outdated defaults break first impressions today |
 | 4 | R-06 CI | Team | High | High | M | Makes everything after it cheaper |
 | 5 | N-01/N-02 Spend + forecast | Paid-API users | High | Medium | M | The most valuable metric we don't show yet |

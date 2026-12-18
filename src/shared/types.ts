@@ -278,6 +278,35 @@ export interface NotificationPreferences {
   showWindowsToast: boolean;
 }
 
+export type UpdateChannel = 'stable' | 'beta';
+
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'not_available'
+  | 'unsupported'
+  | 'error';
+
+export interface UpdateState {
+  currentVersion: string;
+  channel: UpdateChannel;
+  status: UpdateStatus;
+  availableVersion: string | null;
+  releaseName: string | null;
+  releaseDate: string | null;
+  releaseNotes: string[];
+  downloadPercent: number | null;
+  lastCheckedAt: string | null;
+  error: string | null;
+  signedFeedVerified: boolean;
+  whatsNewPending: boolean;
+  whatsNewVersion: string;
+  whatsNewNotes: string[];
+}
+
 export interface AppSettings {
   genieSize: GenieSize;
   geniePosition: { x: number; y: number; displayId?: number } | null;
@@ -293,6 +322,9 @@ export interface AppSettings {
   refreshIntervalMinutes: number; // 1, 5, 15, 30, 60
   notifications: NotificationPreferences;
   mascotMinimized: boolean;
+  updateChannel: UpdateChannel;
+  autoCheckUpdates: boolean;
+  lastSeenVersion: string | null;
 }
 
 export interface ChatMessage {
@@ -368,9 +400,17 @@ export interface GenieIPCBridge {
   triggerMascotAnimation: (payload: MascotEventPayload) => Promise<void>;
   requestAppQuit: () => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
+  // Auto-Updater & What's New
+  getUpdateState: () => Promise<UpdateState>;
+  checkForUpdates: () => Promise<UpdateState>;
+  downloadUpdate: () => Promise<UpdateState>;
+  installUpdate: () => Promise<{ success: boolean }>;
+  setUpdateChannel: (channel: UpdateChannel) => Promise<UpdateState>;
+  dismissWhatsNew: () => Promise<UpdateState>;
   // Event listeners
   onSettingsUpdated: (cb: (settings: AppSettings) => void) => () => void;
   onDashboardUpdated: (cb: (snapshot: DashboardSnapshot) => void) => () => void;
   onDashboardTabChanged: (cb: (tab: DashboardTab) => void) => () => void;
   onMascotEvent: (cb: (event: MascotEventPayload) => void) => () => void;
+  onUpdateStateChanged: (cb: (state: UpdateState) => void) => () => void;
 }

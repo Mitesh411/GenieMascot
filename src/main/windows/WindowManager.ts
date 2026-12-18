@@ -6,6 +6,7 @@ import type {
   DashboardTab,
   GenieSize,
   MascotEventPayload,
+  UpdateState,
 } from '@shared/types';
 import type { SettingsManager } from '@main/settings/SettingsManager';
 import { logger } from '@main/security/Logger';
@@ -397,6 +398,10 @@ export class WindowManager {
 
   public broadcastDashboard(snapshot: DashboardSnapshot): void {
     this.broadcast('event:dashboard-updated', snapshot);
+  }
+
+  public broadcastUpdateState(state: UpdateState): void {
+    this.broadcast('event:update-state', state);
   }
 
   private broadcast(channel: string, payload: unknown): void {

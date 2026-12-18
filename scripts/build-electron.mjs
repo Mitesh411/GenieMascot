@@ -1,4 +1,5 @@
 import esbuild from 'esbuild';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -11,7 +12,7 @@ const sharedConfig = {
   platform: 'node',
   target: 'node20',
   format: 'cjs',
-  sourcemap: true,
+  sourcemap: isWatch,
   external: ['electron'],
   alias: {
     '@shared': path.join(rootDir, 'src/shared'),
@@ -40,6 +41,8 @@ async function run() {
     await Promise.all([mainCtx.watch(), preloadCtx.watch()]);
     console.log('[build-electron] Watching main and preload...');
   } else {
+    // Clean stale output (including any .js.map files from prior --watch runs)
+    fs.rmSync(path.join(rootDir, 'dist-electron'), { recursive: true, force: true });
     await Promise.all([
       esbuild.build(mainOptions),
       esbuild.build(preloadOptions),

@@ -54,6 +54,8 @@ export const notificationPreferencesSchema = z.object({
   showWindowsToast: z.boolean(),
 });
 
+export const updateChannelSchema = z.enum(['stable', 'beta']);
+
 export const partialAppSettingsSchema = z.object({
   genieSize: z.enum(['small', 'medium', 'large', 'xl']).optional(),
   geniePosition: z
@@ -78,6 +80,9 @@ export const partialAppSettingsSchema = z.object({
   refreshIntervalMinutes: z.number().int().min(1).max(120).optional(),
   notifications: notificationPreferencesSchema.partial().optional(),
   mascotMinimized: z.boolean().optional(),
+  updateChannel: updateChannelSchema.optional(),
+  autoCheckUpdates: z.boolean().optional(),
+  lastSeenVersion: z.string().trim().max(40).nullable().optional(),
 });
 
 export const chatPromptSchema = z.object({

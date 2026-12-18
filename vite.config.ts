@@ -40,6 +40,7 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    sourcemap: false,
     rollupOptions: {
       input: {
         mascot: path.resolve(__dirname, 'mascot.html'),

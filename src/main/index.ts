@@ -1,4 +1,5 @@
 import { app, dialog, ipcMain, Notification, powerMonitor, session } from 'electron';
+import { autoUpdater } from 'electron-updater';
 import fs from 'fs';
 import path from 'path';
 import type {
@@ -9,8 +10,9 @@ import type {
   MascotEventPayload,
   ProviderCredentialsInput,
   ProviderId,
+  UpdateChannel,
 } from '@shared/types';
-import { providerIdSchema } from '@shared/schemas';
+import { providerIdSchema, updateChannelSchema } from '@shared/schemas';
 import { PRODUCTION_CSP_HEADER } from '@shared/csp';
 import { DatabaseService } from '@main/database/DatabaseService';
 import { CredentialVault } from '@main/security/CredentialVault';
@@ -22,6 +24,7 @@ import { ProviderManager } from '@main/providers/ProviderManager';
 import { WindowManager } from '@main/windows/WindowManager';
 import { MenuAndTrayManager } from '@main/windows/MenuAndTray';
 import { PollingController } from '@main/scheduler/PollingController';
+import { AutoUpdateManager } from '@main/updater/AutoUpdateManager';
 
 // Windows AppUserModelId for proper Windows 10/11 Toast Notifications
 if (process.platform === 'win32') {
@@ -41,6 +44,7 @@ let notificationManager: NotificationManager;
 let providerManager: ProviderManager;
 let windowManager: WindowManager;
 let menuAndTray: MenuAndTrayManager;
+let autoUpdateManager: AutoUpdateManager;
 let pollingController: PollingController | null = null;
 let quitInProgress = false;
 
@@ -120,6 +124,7 @@ async function performGracefulQuit(): Promise<void> {
   logger.info('App', 'Initiating graceful shutdown with goodbye animation');
 
   pollingController?.stop();
+  autoUpdateManager?.stopPeriodicChecks();
 
   // Play Genie goodbye animation before closing
   if (windowManager?.mascotWindow && !windowManager.mascotWindow.isDestroyed() && windowManager.mascotWindow.isVisible()) {
@@ -147,6 +152,16 @@ function updateAndBroadcastSettings(partial: Partial<AppSettings>): AppSettings 
   }
   if (partial.refreshIntervalMinutes !== undefined) {
     restartPollingScheduler();
+  }
+  if (partial.updateChannel !== undefined && autoUpdateManager) {
+    autoUpdateManager.setChannel(updated.updateChannel);
+  }
+  if (partial.autoCheckUpdates !== undefined && autoUpdateManager) {
+    if (updated.autoCheckUpdates) {
+      autoUpdateManager.startPeriodicChecks();
+    } else {
+      autoUpdateManager.stopPeriodicChecks();
+    }
   }
   return updated;
 }
@@ -383,6 +398,23 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:open-external', (_e, url: string) => {
     windowManager.openSafeExternal(url);
   });
+
+  // Auto-Updater & What's New
+  ipcMain.handle('updater:get-state', () => autoUpdateManager.getState());
+  ipcMain.handle('updater:check', () => autoUpdateManager.checkForUpdates());
+  ipcMain.handle('updater:download', () => autoUpdateManager.downloadUpdate());
+  ipcMain.handle('updater:install', () => autoUpdateManager.installUpdate());
+  ipcMain.handle('updater:set-channel', (_e, rawChannel: UpdateChannel) => {
+    const channel = updateChannelSchema.parse(rawChannel);
+    const state = autoUpdateManager.setChannel(channel);
+    windowManager.applySettingsToWindows(settingsManager.get());
+    return state;
+  });
+  ipcMain.handle('updater:dismiss-whats-new', () => {
+    const state = autoUpdateManager.dismissWhatsNew();
+    windowManager.applySettingsToWindows(settingsManager.get());
+    return state;
+  });
 }
 
 async function bootstrap(): Promise<void> {
@@ -470,17 +502,49 @@ async function bootstrap(): Promise<void> {
   });
 
   registerIpcHandlers();
+
+  autoUpdateManager = new AutoUpdateManager(db, settingsManager, {
+    currentVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR),
+    updater: autoUpdater,
+    onStateChange: (state) => windowManager.broadcastUpdateState(state),
+    onMascotEvent: (event) => windowManager.sendMascotEvent(event),
+    onBeforeInstall: () => {
+      pollingController?.stop();
+      autoUpdateManager?.stopPeriodicChecks();
+      windowManager?.setQuitting(true);
+      db?.persist();
+    },
+  });
+
   windowManager.createMascotWindow();
   menuAndTray.createTray();
   restartPollingScheduler();
+  autoUpdateManager.startPeriodicChecks();
 
-  // Sync connected providers shortly after startup
+  // If this is the first launch after upgrading, let the Genie present "What's new"
+  if (autoUpdateManager.getState().whatsNewPending) {
+    setTimeout(() => {
+      windowManager.sendMascotEvent({
+        animation: 'celebrate',
+        bubbleText: `✨ Welcome to v${app.getVersion()}! Open Dashboard to see what's new!`,
+        bubbleDurationMs: 6000,
+        sound: 'celebrate',
+      });
+    }, 2200);
+  }
+
+  // Sync connected providers & check for signed updates shortly after startup
   setTimeout(async () => {
     try {
       const snapshot = await providerManager.syncAllConnected(false);
       windowManager.broadcastDashboard(snapshot);
     } catch (err) {
       logger.warn('Startup', 'Initial provider sync skipped/failed', err);
+    }
+    if (settingsManager.get().autoCheckUpdates) {
+      void autoUpdateManager.checkForUpdates();
     }
   }, 3000);
 }
