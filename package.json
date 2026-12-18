@@ -16,8 +16,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "package:win": "npm run build && electron-builder --win --x64",
-    "package:dir": "npm run build && electron-builder --win --x64 --dir"
+    "package:win": "npm run build && electron-builder --win --x64 --config electron-builder.config.cjs",
+    "package:win:signed": "npm run build && node scripts/run-signed-package.mjs",
+    "package:dir": "npm run build && electron-builder --win --x64 --dir --config electron-builder.config.cjs",
+    "verify:signature": "node scripts/verify-signature.mjs"
   },
   "dependencies": {
     "framer-motion": "^11.15.0",
@@ -75,7 +77,8 @@
     ],
     "win": {
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false,
+      "signAndEditExecutable": true,
+      "verifyUpdateCodeSignature": true,
       "target": [
         {
           "target": "nsis",

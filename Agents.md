@@ -11,7 +11,7 @@ This document is the authoritative context guide for AI coding agents and human 
 - **Main/Preload Bundler:** `esbuild` via `scripts/build-electron.mjs` (CommonJS output in `dist-electron/`)
 - **Database:** SQLite3 compiled to WebAssembly (`sql.js 1.12.0`) — zero native C++ rebuilds required; persisted atomically to `%APPDATA%\AI Genie Mascot\genie-data.sqlite`
 - **Validation & Security:** `zod` `4.x`, Electron `safeStorage` (Windows DPAPI), sandboxed `contextBridge` preload
-- **Testing:** Vitest `5` (`tests/*.test.ts` — 5 suites, 38 tests)
+- **Testing:** Vitest `5` (`tests/*.test.ts` — 6 suites, 46 tests)
 - **Packaging:** `electron-builder` (`release/AI-Genie-Mascot-1.0.0-Setup.exe`, `release/AI-Genie-Mascot-1.0.0-Portable.exe`, `release/win-unpacked/AI Genie Mascot.exe`)
 
 ---
@@ -135,7 +135,7 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY='false'; npm.cmd run package:win
 ```
 
 ### Packaging Notes
-- `package.json` sets `build.win.signAndEditExecutable: false` for unsigned local builds on non-admin Windows machines (avoids `winCodeSign-2.6.0.7z` macOS-symlink extraction failures under standard Windows privileges). For signed CI/CD releases, configure Authenticode signing and set `signAndEditExecutable: true`.
+- `package.json` enables `build.win.signAndEditExecutable: true` and `verifyUpdateCodeSignature: true`. `electron-builder.config.cjs` (via `scripts/signing-config.cjs`) configures **Azure Trusted Signing** or **EV/PFX `signtool`** from environment variables (and fails closed when `REQUIRE_CODE_SIGNING=true` / `npm.cmd run package:win:signed`). For local unsigned builds without a certificate, `resedit` still embeds the `.exe` icon and metadata while `signExecutable: false` skips signing. See `docs/CODE_SIGNING.md` and `.github/workflows/release-win-signed.yml`.
 - Never commit `dist/`, `dist-electron/`, `release/`, or `*.sqlite` files.
 
 ---

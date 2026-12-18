@@ -19,7 +19,7 @@ Most of the v1.0 feature set is built and tested. It is not ready for public rel
 | `BUG-02` Quick Chat shows the **oldest** 60 messages and sends stale context to the model | `DatabaseService.ts:806` still uses `ORDER BY created_at ASC LIMIT ?` |
 | `SEC-03` Fallback encryption key can be derived from hostname + username; the UI always shows "DPAPI Vault Active" | `CredentialVault.ts:18`, `DashboardApp.tsx:259` |
 | `BUG-03` Background polling wipes what the user is typing on the Connections form | `ConnectionsTab.tsx` effect on `activeConfig` |
-| `SEC-06` Executables are unsigned, so SmartScreen warns on install | `package.json` → `signAndEditExecutable: false` |
+| ~~`SEC-06` Executables are unsigned, so SmartScreen warns on install~~ ✅ **FIXED** | ~~`package.json` → `signAndEditExecutable: false`~~ (`signAndEditExecutable: true`, Azure Trusted Signing & EV/PFX pipeline in `.github/workflows/release-win-signed.yml`) |
 
 The review also turned up a gap the audit did not list: **the default model lists are out of date.** `ConnectionsTab.tsx:44` offers `claude-3-5-sonnet-latest`, `claude-3-7-sonnet-latest` and `claude-3-5-haiku-latest`, and Gemini defaults start at `gemini-2.0-flash`. New users will choose retired or old models on first run, and their first chat can fail.
 
@@ -51,7 +51,7 @@ These principles come from the invariants in `Agents.md` §3. Every roadmap item
 ### Gaps limiting adoption
 | Area | Gap | User impact |
 |---|---|---|
-| Trust & security | `SEC-03`, `SEC-04`, `SEC-05`, `SEC-06` open | Installer warnings; weak protection for keys on some machines |
+| Trust & security | `SEC-03`, `SEC-04`, `SEC-05` open (~~`SEC-06`~~ ✅ Fixed) | Weak protection for keys on some machines |
 | Core correctness | `BUG-02`, `BUG-03`, `BUG-04` open | Chat loses recent turns; forms reset mid-typing |
 | Freshness | Hardcoded, outdated model lists; cost always `0` (`estimatedCostUsd: 0` in providers) | First chat may fail; no idea of spend |
 | Reach | Only 25% of the UI is localized (`BUG-05`); no accessibility work | Non-English users and users with assistive needs are poorly served |
@@ -90,7 +90,7 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 | ID | Item | Value | Effort |
 |---|---|---|---|
 | R-06 | **GitHub Actions CI:** `typecheck → lint → test --coverage → npm audit → build → package` on `windows-latest` | Every change is checked before release | M |
-| R-07 | **Authenticode signing** (Azure Trusted Signing or EV certificate) and turn `signAndEditExecutable` back on (`SEC-06`) | No SmartScreen warnings; users can verify who published the build | M |
+| ~~R-07~~ ✅ **FIXED** | ~~**Authenticode signing** (Azure Trusted Signing or EV certificate) and turn `signAndEditExecutable` back on (`SEC-06`)~~ | ~~No SmartScreen warnings; users can verify who published the build~~ | ~~M~~ |
 | R-08 | **Auto-update** through `electron-updater`, with stable and beta channels, signed update feeds and a "What's new" panel the Genie presents | Users stay on secure builds; release notes become part of the experience | M |
 | R-09 | ESLint (with react-hooks and security plugins), Prettier, `noUnusedLocals`, `@vitest/coverage-v8` with a coverage floor (`QUAL-01`, `QUAL-02`) | Fewer regressions; dead code removed | S |
 | R-10 | Package hygiene: ship one copy of `sql-wasm.wasm`, no production sourcemaps (`PERF-04`) | ~650 KB smaller installer | S |
@@ -183,7 +183,7 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 | Rank | Item | Reach | Impact | Confidence | Effort | Why now |
 |---|---|---|---|---|---|---|
 | 1 | R-01…R-05 Blockers | All users | Critical | High | S–M | GA cannot ship without them |
-| 2 | R-07 + R-08 Signing + auto-update | All users | High | High | M | Installs stop failing; fixes actually reach users |
+| 2 | ~~R-07~~ ✅ + R-08 Signing + auto-update | All users | High | High | M | Installs stop failing; fixes actually reach users |
 | 3 | R-11 Live model catalog | All new users | High | High | M | Outdated defaults break first impressions today |
 | 4 | R-06 CI | Team | High | High | M | Makes everything after it cheaper |
 | 5 | N-01/N-02 Spend + forecast | Paid-API users | High | Medium | M | The most valuable metric we don't show yet |
@@ -243,7 +243,7 @@ Supporting metrics: activation (provider connected in the first session), sync s
 ## 13. Immediate Next Steps (next 2 weeks)
 
 1. Triage R-01 to R-05 into the current sprint; each fix gets a regression test (follow the `tests/audit-fixes.test.ts` pattern).
-2. Start the code-signing certificate procurement (R-07).
+2. ~~Start the code-signing certificate procurement (R-07).~~ ✅ **FIXED** *(Signing pipeline, `signAndEditExecutable: true`, and verification ready; supply org Azure Trusted Signing or EV secrets in GitHub Actions to sign releases.)*
 3. Set up the CI skeleton (R-06) so the remaining Phase 1 work merges through it.
 4. Prototype R-11 (live model catalog) and remove the outdated defaults from `ConnectionsTab.tsx`.
 5. Review this roadmap with stakeholders and answer the open questions in §12 by the end of January 2027.

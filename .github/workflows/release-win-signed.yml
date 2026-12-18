@@ -1,0 +1,103 @@
+name: Release Windows Signed Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      signing_provider:
+        description: 'Authenticode signing provider'
+        required: true
+        default: 'azure_trusted_signing'
+        type: choice
+        options:
+          - azure_trusted_signing
+          - ev_pfx_signtool
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-and-sign-windows:
+    name: Build, Sign & Verify Windows Installers
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & Unit Tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Azure Login (OIDC — Azure Trusted Signing)
+        if: ${{ (github.event.inputs.signing_provider || 'azure_trusted_signing') == 'azure_trusted_signing' && secrets.AZURE_CLIENT_ID != '' }}
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Package & Sign Windows Installers (Azure Trusted Signing)
+        if: ${{ (github.event.inputs.signing_provider || 'azure_trusted_signing') == 'azure_trusted_signing' }}
+        shell: pwsh
+        env:
+          REQUIRE_CODE_SIGNING: 'true'
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT_NAME: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          AZURE_SIGNING_CERT_PROFILE_NAME: ${{ vars.AZURE_SIGNING_CERT_PROFILE_NAME }}
+          AZURE_SIGNING_PUBLISHER_NAME: ${{ vars.AZURE_SIGNING_PUBLISHER_NAME }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: npm run package:win:signed
+
+      - name: Package & Sign Windows Installers (EV / PFX Certificate)
+        if: ${{ github.event.inputs.signing_provider == 'ev_pfx_signtool' }}
+        shell: pwsh
+        env:
+          REQUIRE_CODE_SIGNING: 'true'
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          WIN_CERT_PUBLISHER_NAME: ${{ vars.WIN_CERT_PUBLISHER_NAME }}
+          WIN_RFC3161_TIMESTAMP_SERVER: ${{ vars.WIN_RFC3161_TIMESTAMP_SERVER }}
+        run: npm run package:win:signed
+
+      - name: Generate SHA-256 Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path release -Filter *.exe |
+            ForEach-Object {
+              $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $($_.Name)"
+            } | Out-File -FilePath release/SHA256SUMS.txt -Encoding utf8
+
+      - name: Upload Signed Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-genie-mascot-win-x64-signed
+          path: |
+            release/*.exe
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.exe
+            release/SHA256SUMS.txt
+          generate_release_notes: true
