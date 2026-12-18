@@ -48,7 +48,7 @@ Every metric and chart displays an explicit provenance badge:
 ---
 
 ### 3. Analytics Engine, Quick AI Chat & Smart Notifications
-- **Local SQLite3 Storage:** Powered by `sql.js` WebAssembly SQLite3 persisted atomically at `%APPDATA%\AI Genie Mascot\genie-data.sqlite`, with automatic `PRAGMA integrity_check`, corrupt-file quarantine/recovery, and one-click database reset.
+- **Local SQLite3 Storage:** Powered by `sql.js` WebAssembly SQLite3 persisted atomically at `%APPDATA%\AI Genie Mascot\genie-data.sqlite`, using debounced async writes (`500ms` coalescing) with synchronous flushes on settings updates, sleep, shutdown, and crash, plus automatic `PRAGMA integrity_check`, corrupt-file quarantine/recovery, and safe one-click database reset.
 - **Daily & Weekly Analytics:** Tracks daily consumption, remaining quota, percentage, 14-day history, 7-day weekly breakdown, provider comparison, highest usage day, week-over-week trend, and honest incomplete-week reporting (never fabricating missing days).
 - **Per-Provider Reset Schedules:** Independently supports Provider Header Reset, Midnight Pacific Time (PT), Midnight UTC, Midnight Local, Rolling 24-Hour, and Custom Local Hour — all formatted in the user's local timezone with live countdowns.
 - **Quick AI Chat:** Chat directly with Claude, Gemini, or OpenAI Codex inside the Dashboard; triggers live Genie animations (*Thinking* → *Magic Wand*) and automatically records exact token usage into SQLite.
@@ -58,31 +58,40 @@ Every metric and chart displays an explicit provenance badge:
 
 ---
 
-### 4. Security & Privacy Architecture
+### 4. Security, Privacy & Code Signing Architecture
 - **OS-Level Credential Protection:** API keys are encrypted locally using **Windows DPAPI** via Electron `safeStorage`, never stored in plaintext, and never sent back raw to the renderer (masked previews only).
-- **Hardened Electron IPC:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, permission-request denial, external URL allowlist (`ALLOWED_EXTERNAL_HOSTS`), and Zod validation on inputs and external API responses.
+- **Hardened Electron Isolation & Strict Production CSP:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, permission-request denial, external URL allowlist (`ALLOWED_EXTERNAL_HOSTS`), Zod `4.x` validation on IPC inputs and external API responses, and a strict production Content-Security-Policy (no `'unsafe-inline'` in `script-src`, no `localhost` dev origins, `frame-ancestors 'none'`) enforced via `webRequest.onHeadersReceived` in packaged builds.
+- **Windows Authenticode Code Signing:** `signAndEditExecutable: true` and `verifyUpdateCodeSignature: true` enabled by default, with dynamic support for **Azure Trusted Signing** and **EV/PFX `signtool`** certificates, fail-closed CI release signing, and automated PowerShell `Get-AuthenticodeSignature` verification.
 - **Secret-Redacting Logs:** Rotating log files (`%APPDATA%\AI Genie Mascot\logs\genie.log`) automatically redact `sk-ant-*`, `sk-*`, `AIza*`, and `Bearer *` patterns.
 - **Local-First Privacy:** All analytics, preferences, and chat history stay strictly on your local Windows machine.
+
+---
+
+### 5. Signed Auto-Updates & Genie "What's New" Experience
+- **Stable & Beta Update Channels:** Built on `electron-updater` with user-selectable **Stable** (`latest`) and **Beta** (`beta`) channels, periodic background checks, and user-controlled Download / Restart & Install actions.
+- **Signed Update Feeds:** Verifies Authenticode signatures before applying updates and ships clean, single-copy `sql-wasm.wasm` packages with zero production sourcemaps.
+- **Genie "What's New" Panel:** On the first launch after upgrading (and anytime via Settings → *What's New*), the Genie celebrates and presents normalized release highlights inside the Dashboard.
 
 ---
 
 ## Architecture Overview
 
 ```text
-Electron Main Process (Node.js)
+Electron 45 Main Process (Node.js)
 ├── WindowManager + ScreenBoundsHelper   (Frameless Transparent Mascot & Floating Dashboard)
 ├── MenuAndTrayManager                   (Windows System Tray + 14-Item Context Menu)
 ├── PollingController                    (Background Sync + OS Sleep/Resume + Clock-Jump Detection)
+├── AutoUpdateManager                    (electron-updater Stable/Beta Channels + What's New)
 ├── ProviderManager                      (Claude, Gemini, Codex Official Adapters + Retry/Backoff)
 ├── AnalyticsEngine + ResetSchedule      (Local-TZ Windows, Daily/Weekly Reports, Provenance)
 ├── NotificationManager                  (Windows Toasts + Genie Alert Reactions + Deduplication)
-├── DatabaseService + SettingsManager    (sql.js SQLite3 + Atomic Save + Corruption Recovery)
+├── DatabaseService + SettingsManager    (sql.js SQLite3 + Debounced Async Flush + Recovery)
 └── CredentialVault + SecureLogger       (Windows DPAPI Encryption + Log Redaction)
         │
-        ▼  Sandboxed contextBridge (window.genieAPI)
-Renderers (React 18 + TypeScript + Tailwind + Framer Motion + Recharts)
+        ▼  Sandboxed contextBridge (window.genieAPI) + Strict Production CSP
+Renderers (React 18 + TypeScript 5.7 + Vite 8 + Tailwind + Framer Motion + Recharts)
 ├── Mascot Renderer (mascot.html)        (GenieCharacter, MagicParticlesCanvas, QuickActionRing)
-└── Dashboard Renderer (dashboard.html)  (Overview, Daily/Weekly Analytics, Connections, Chat, Settings)
+└── Dashboard Renderer (dashboard.html)  (Overview, Analytics, Connections, Chat, Settings, What's New)
 ```
 
 ---
@@ -96,24 +105,29 @@ Renderers (React 18 + TypeScript + Tailwind + Framer Motion + Recharts)
 See [`INSTALL.md`](INSTALL.md) for detailed setup and provider connection instructions.
 
 ### Developer Setup
-Prerequisites: **Node.js 20+** on Windows 10/11.
+Prerequisites: **Node.js 22+** on Windows 10/11.
 
 ```powershell
 # 1. Install dependencies (use npm.cmd in Windows PowerShell if execution policy blocks npm.ps1)
 npm.cmd install
 
-# 2. Run in development mode (Vite HMR + esbuild watch + Electron)
+# 2. Run in development mode (Vite 8 HMR + esbuild watch + Electron 45)
 npm.cmd run dev
 
-# 3. Typecheck and run all automated tests (38 tests across 5 suites)
+# 3. Typecheck and run all automated tests (54 tests across 7 suites)
 npm.cmd run typecheck
 npm.cmd test
 
-# 4. Build production bundles (icons + Vite renderers + Electron main/preload)
+# 4. Build production bundles (icons + Vite renderers + Electron main/preload, zero prod sourcemaps)
 npm.cmd run build
 
-# 5. Package Windows NSIS installer (.exe) and Portable executable (.exe)
-$env:CSC_IDENTITY_AUTO_DISCOVERY='false'; npm.cmd run package:win
+# 5. Package local unsigned Windows NSIS installer (.exe) and Portable executable (.exe)
+#    (keeps signAndEditExecutable=true via resedit for icon/PE metadata; skips signing only)
+npm.cmd run package:win
+
+# 6. Package & verify signed Windows release (Azure Trusted Signing or EV/PFX — fails closed if unconfigured)
+npm.cmd run package:win:signed
+npm.cmd run verify:signature
 ```
 
 Generated Windows packages in `release/`:
@@ -128,45 +142,59 @@ Generated Windows packages in `release/`:
 | Document | Purpose |
 |---|---|
 | [`Agents.md`](Agents.md) | Engineering handbook, invariants, workflows, and backlog for developers & AI coding agents |
+| [`ROADMAP.md`](ROADMAP.md) | 2027 product roadmap (Now / Next / Later), release blockers, and progress tracking |
+| [`docs/CODE_SIGNING.md`](docs/CODE_SIGNING.md) | Windows Authenticode code signing setup (Azure Trusted Signing & EV/PFX) and verification guide |
 | [`INSTALL.md`](INSTALL.md) | End-user installation, provider onboarding, and source build guide |
 | [`TESTING.md`](TESTING.md) | Automated Vitest suite overview and manual Windows desktop verification checklist |
 | [`TESTCASE_STATUS_REPORT.md`](TESTCASE_STATUS_REPORT.md) | Sr. SDET verification report for 20 critical edge cases (`TC-01`–`TC-20`, 20/20 passing) |
-| [`CODE_REVIEW_AUDIT_REPORT.md`](CODE_REVIEW_AUDIT_REPORT.md) | Independent Senior Architect code review, security audit, performance review & P0–P3 remediation roadmap |
+| [`CODE_REVIEW_AUDIT_REPORT.md`](CODE_REVIEW_AUDIT_REPORT.md) | Independent Senior Architect code review, security audit, performance review & P0–P3 remediation status |
 
 ---
 
 ## Project Structure
 
 ```text
+├── .github/workflows/
+│   └── release-win-signed.yml       # Windows CI signing, verification & GitHub Release publishing
+├── docs/
+│   └── CODE_SIGNING.md              # Azure Trusted Signing & EV/PFX Authenticode guide
 ├── build/                           # Generated multi-resolution Windows icon.ico
 ├── assets/                          # Tray & application PNG icons
-├── release/                         # Packaged Windows NSIS Setup & Portable .exe outputs
+├── release/                         # Packaged Windows NSIS Setup, Portable .exe & update manifests
+├── electron-builder.config.cjs      # Dynamic signing & packaging entry (wraps package.json build)
 ├── scripts/
-│   ├── build-electron.mjs           # esbuild bundler for Main & Preload processes
-│   └── generate-icons.mjs           # Deterministic zero-dependency ICO/PNG generator
+│   ├── build-electron.mjs           # esbuild bundler for Main & Preload (watch-only sourcemaps)
+│   ├── generate-icons.mjs           # Deterministic zero-dependency ICO/PNG generator
+│   ├── signing-config.cjs           # Azure Trusted Signing & EV/PFX signtool config resolver
+│   ├── run-signed-package.mjs       # Fail-closed signed package + signature verification runner
+│   └── verify-signature.mjs         # PowerShell Get-AuthenticodeSignature release verifier
 ├── src/
-│   ├── shared/                      # Types, Zod schemas, i18n dictionary, sql.js typings
+│   ├── shared/                      # Types, Zod 4 schemas, strict CSP, release notes, i18n, sql.js typings
 │   ├── preload/                     # Sandboxed contextBridge IPC API (window.genieAPI)
 │   ├── main/
-│   │   ├── index.ts                 # Electron bootstrap, IPC handlers, powerMonitor, crash guards
-│   │   ├── database/                # SQLite3 (sql.js) schema, atomic persistence & recovery
+│   │   ├── index.ts                 # Electron bootstrap, IPC handlers, CSP header, powerMonitor, crash guards
+│   │   ├── database/                # SQLite3 (sql.js) schema, debounced async persistence & recovery
 │   │   ├── security/                # Windows DPAPI CredentialVault & secret-redacting Logger
-│   │   ├── settings/                # Persistent user preferences manager
+│   │   ├── settings/                # Persistent user preferences manager with in-place reload()
 │   │   ├── scheduler/               # PollingController (sleep/resume & clock-jump detection)
+│   │   ├── updater/                 # AutoUpdateManager (Stable/Beta channels, signed feeds, What's New)
 │   │   ├── providers/               # Claude, Gemini, Codex official adapters + ProviderManager
 │   │   ├── analytics/               # Timezone ResetSchedule & Daily/Weekly AnalyticsEngine
 │   │   ├── notifications/           # Smart threshold, renewal & error NotificationManager
 │   │   └── windows/                 # ScreenBoundsHelper, WindowManager, System Tray & 14-item Menu
 │   └── renderer/
 │       ├── mascot/                  # GenieCharacter, MagicParticlesCanvas, QuickActionRing, ClickClassifier
-│       ├── dashboard/               # DashboardApp + Overview, Analytics, Connections, QuickChat, Settings
+│       ├── dashboard/               # DashboardApp, WhatsNewModal, Overview, Analytics, Connections, QuickChat, Settings
 │       ├── shared/                  # Web Audio soundEffects & window typings
 │       └── styles/                  # Tailwind global styles
 └── tests/
     ├── security.test.ts             # Encryption, masking & secret redaction tests
     ├── database-analytics.test.ts   # SQLite, provenance, weekly reports & reset schedule tests
     ├── providers-notifications.test.ts # Official API adapters, headers & alert deduplication tests
-    └── edge-cases.test.ts           # Full 20-case Sr. SDET edge-case verification suite
+    ├── edge-cases.test.ts           # Full 20-case Sr. SDET edge-case verification suite
+    ├── audit-fixes.test.ts          # Regression tests for BUG-01, PERF-01, SEC-02 & R-10/PERF-04
+    ├── code-signing.test.ts         # R-07/SEC-06 Azure Trusted Signing, EV/PFX & verifier tests
+    └── auto-updater.test.ts         # R-08 Stable/Beta channels, lifecycle & What's New tests
 ```
 
 ---
