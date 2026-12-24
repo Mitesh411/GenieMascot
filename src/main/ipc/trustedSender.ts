@@ -11,7 +11,7 @@ import { fileURLToPath } from 'url';
  * Kept free of Electron imports so it can be unit-tested in plain Node.
  */
 
-export const RENDERER_PAGES = ['mascot.html', 'dashboard.html'] as const;
+export const RENDERER_PAGES = ['mascot.html', 'dashboard.html', 'bubble.html'] as const;
 
 export interface TrustedSenderOptions {
   isPackaged: boolean;

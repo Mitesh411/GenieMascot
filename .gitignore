@@ -7,3 +7,5 @@ release/
 .env.local
 *.sqlite
 *.db
+test-results/
+playwright-report/

@@ -1,6 +1,7 @@
 import {
   openaiChatResponseSchema,
   openaiModelsResponseSchema,
+  openaiStreamChunkSchema,
   openaiUsageCompletionsSchema,
 } from '@shared/schemas';
 import type { QuotaSnapshot, UsageRecord } from '@shared/types';
@@ -17,6 +18,11 @@ import {
   testFailure,
   testFailureFromError,
   testFailureFromResponse,
+  isEventStream,
+  iterateSseEvents,
+  parseSseJson,
+  type ChatRequestOptions,
+  type ChatTurn,
   type DecryptedProviderAuth,
   type ProviderAdapter,
   type ProviderChatResult,
@@ -272,13 +278,15 @@ export class CodexProvider implements ProviderAdapter {
 
   public async sendChat(
     auth: DecryptedProviderAuth,
-    messages: Array<{ role: 'user' | 'assistant'; content: string }>
+    messages: ChatTurn[],
+    options: ChatRequestOptions = {}
   ): Promise<ProviderChatResult> {
     if (!auth.apiKey) {
       return chatFailure('Connect an OpenAI API key to use Quick AI Chat with Codex.');
     }
 
     const modelName = auth.model || DEFAULT_MODEL.codex;
+    const stream = Boolean(options.onDelta);
     try {
       const { response } = await fetchWithRetry(`${OPENAI_BASE}/chat/completions`, {
         method: 'POST',
@@ -296,31 +304,69 @@ export class CodexProvider implements ProviderAdapter {
             },
             ...messages.map((m) => ({ role: m.role, content: m.content })),
           ],
+          ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
         }),
         baseDelayMs: this.retryBaseDelayMs,
         fetchImpl: this.fetchImpl,
       });
 
       const rateLimits = this.extractRateLimitHeaders(response.headers);
+      let text = '';
+      let model: string | undefined;
+      let inputTokens = 0;
+      let outputTokens = 0;
+      let totalTokens = 0;
+      let streamed = false;
 
-      const res = await handleJsonResponse(response, openaiChatResponseSchema, {
-        auth: 'OpenAI authentication failed. Check your API key.',
-        rateLimited: 'OpenAI API rate limit reached. Please wait a moment and try again.',
-        serviceUnavailable: (status) =>
-          `OpenAI service unavailable (HTTP ${status}). Please try again shortly.`,
-        httpError: (status) => `OpenAI API error (HTTP ${status}).`,
-        malformedJson: 'Invalid API response from OpenAI (malformed JSON).',
-        invalidSchema: 'Unexpected response format from OpenAI API.',
-      });
-      if (!res.ok) {
-        return chatFailure(res.error, res.authExpired ? { authExpired: true } : {});
+      if (stream && response.ok && isEventStream(response)) {
+        // N-06: Chat Completions streaming; the final chunk carries usage (include_usage).
+        streamed = true;
+        let sawChunk = false;
+        for await (const evt of iterateSseEvents(response.body)) {
+          if (evt.data === '[DONE]') break;
+          const chunk = parseSseJson(evt.data, openaiStreamChunkSchema);
+          if (!chunk) continue;
+          sawChunk = true;
+          if (chunk.error) {
+            return chatFailure(`OpenAI stream error: ${chunk.error.message ?? 'unknown error'}`);
+          }
+          model = chunk.model ?? model;
+          for (const choice of chunk.choices) {
+            const piece = choice.delta?.content;
+            if (piece) {
+              text += piece;
+              options.onDelta?.(piece);
+            }
+          }
+          if (chunk.usage) {
+            inputTokens = chunk.usage.prompt_tokens;
+            outputTokens = chunk.usage.completion_tokens;
+            totalTokens = chunk.usage.total_tokens;
+          }
+        }
+        if (!sawChunk) return chatFailure('Unexpected response format from OpenAI API.');
+        text = text.trim();
+        if (!totalTokens) totalTokens = inputTokens + outputTokens;
+      } else {
+        const res = await handleJsonResponse(response, openaiChatResponseSchema, {
+          auth: 'OpenAI authentication failed. Check your API key.',
+          rateLimited: 'OpenAI API rate limit reached. Please wait a moment and try again.',
+          serviceUnavailable: (status) =>
+            `OpenAI service unavailable (HTTP ${status}). Please try again shortly.`,
+          httpError: (status) => `OpenAI API error (HTTP ${status}).`,
+          malformedJson: 'Invalid API response from OpenAI (malformed JSON).',
+          invalidSchema: 'Unexpected response format from OpenAI API.',
+        });
+        if (!res.ok) {
+          return chatFailure(res.error, res.authExpired ? { authExpired: true } : {});
+        }
+        text = res.data.choices[0]?.message?.content?.trim() ?? '';
+        model = res.data.model;
+        inputTokens = res.data.usage?.prompt_tokens ?? 0;
+        outputTokens = res.data.usage?.completion_tokens ?? 0;
+        totalTokens = res.data.usage?.total_tokens ?? inputTokens + outputTokens;
+        if (text) options.onDelta?.(text);
       }
-      const parsed = res;
-
-      const text = parsed.data.choices[0]?.message?.content?.trim() ?? '';
-      const inputTokens = parsed.data.usage?.prompt_tokens ?? 0;
-      const outputTokens = parsed.data.usage?.completion_tokens ?? 0;
-      const totalTokens = parsed.data.usage?.total_tokens ?? inputTokens + outputTokens;
 
       const reqLimit =
         typeof rateLimits.requestsLimit === 'number' ? rateLimits.requestsLimit : null;
@@ -351,14 +397,14 @@ export class CodexProvider implements ProviderAdapter {
       return {
         ok: true,
         replyText: text || '(No text returned)',
-        modelName: parsed.data.model ?? modelName,
+        modelName: model ?? modelName,
         inputTokens,
         outputTokens,
         totalTokens,
         estimatedCostUsd:
-          estimateCostUsd('codex', parsed.data.model ?? modelName, inputTokens, outputTokens)
-            .costUsd ?? 0,
+          estimateCostUsd('codex', model ?? modelName, inputTokens, outputTokens).costUsd ?? 0,
         rateLimitSnapshot,
+        streamed,
       };
     } catch (err) {
       return chatFailureFromError(err, 'OpenAI chat request failed.', 'OpenAI');

@@ -1,6 +1,7 @@
 import {
   anthropicMessageResponseSchema,
   anthropicModelsResponseSchema,
+  anthropicStreamEventSchema,
   anthropicUsageReportSchema,
 } from '@shared/schemas';
 import type { QuotaSnapshot, UsageRecord } from '@shared/types';
@@ -17,6 +18,11 @@ import {
   testFailure,
   testFailureFromError,
   testFailureFromResponse,
+  isEventStream,
+  iterateSseEvents,
+  parseSseJson,
+  type ChatRequestOptions,
+  type ChatTurn,
   type DecryptedProviderAuth,
   type ProviderAdapter,
   type ProviderChatResult,
@@ -270,11 +276,13 @@ export class ClaudeProvider implements ProviderAdapter {
 
   public async sendChat(
     auth: DecryptedProviderAuth,
-    messages: Array<{ role: 'user' | 'assistant'; content: string }>
+    messages: ChatTurn[],
+    options: ChatRequestOptions = {}
   ): Promise<ProviderChatResult> {
     if (!auth.apiKey) {
       return chatFailure('Connect a standard Anthropic API key to use Quick AI Chat with Claude.');
     }
+    const stream = Boolean(options.onDelta);
 
     try {
       const { response } = await fetchWithRetry(`${ANTHROPIC_BASE}/v1/messages`, {
@@ -290,35 +298,67 @@ export class ClaudeProvider implements ProviderAdapter {
           system:
             'You are AI Genie, a friendly, concise, professional desktop AI companion helping the user stay productive.',
           messages: messages.map((m) => ({ role: m.role, content: m.content })),
+          ...(stream ? { stream: true } : {}),
         }),
         baseDelayMs: this.retryBaseDelayMs,
         fetchImpl: this.fetchImpl,
       });
 
       const rateLimits = this.extractRateLimitHeaders(response.headers);
+      let text = '';
+      let model: string | undefined;
+      let inputTokens = 0;
+      let outputTokens = 0;
+      let streamed = false;
 
-      const res = await handleJsonResponse(response, anthropicMessageResponseSchema, {
-        auth: 'Anthropic authentication rejected. Verify your API key.',
-        rateLimited: 'Anthropic API rate limit reached. Please wait a moment and try again.',
-        serviceUnavailable: (status) =>
-          `Anthropic service unavailable (HTTP ${status}). Please try again shortly.`,
-        httpError: (status) => `Anthropic API error (HTTP ${status}).`,
-        malformedJson: 'Invalid API response from Anthropic (malformed JSON).',
-        invalidSchema: 'Unexpected response format from Anthropic API.',
-      });
-      if (!res.ok) {
-        return chatFailure(res.error, res.authExpired ? { authExpired: true } : {});
+      if (stream && response.ok && isEventStream(response)) {
+        // N-06: Messages API streaming (message_start → content_block_delta* → message_delta → message_stop)
+        streamed = true;
+        let sawEvent = false;
+        for await (const evt of iterateSseEvents(response.body)) {
+          const e = parseSseJson(evt.data, anthropicStreamEventSchema);
+          if (!e) continue;
+          sawEvent = true;
+          if (e.type === 'error') {
+            return chatFailure(`Anthropic stream error: ${e.error?.message ?? 'unknown error'}`);
+          }
+          if (e.type === 'message_start') {
+            model = e.message?.model ?? model;
+            inputTokens = e.message?.usage?.input_tokens ?? inputTokens;
+            outputTokens = e.message?.usage?.output_tokens ?? outputTokens;
+          } else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta' && e.delta.text) {
+            text += e.delta.text;
+            options.onDelta?.(e.delta.text);
+          } else if (e.type === 'message_delta') {
+            outputTokens = e.usage?.output_tokens ?? outputTokens;
+            inputTokens = e.usage?.input_tokens ?? inputTokens;
+          }
+        }
+        if (!sawEvent) return chatFailure('Unexpected response format from Anthropic API.');
+      } else {
+        const res = await handleJsonResponse(response, anthropicMessageResponseSchema, {
+          auth: 'Anthropic authentication rejected. Verify your API key.',
+          rateLimited: 'Anthropic API rate limit reached. Please wait a moment and try again.',
+          serviceUnavailable: (status) =>
+            `Anthropic service unavailable (HTTP ${status}). Please try again shortly.`,
+          httpError: (status) => `Anthropic API error (HTTP ${status}).`,
+          malformedJson: 'Invalid API response from Anthropic (malformed JSON).',
+          invalidSchema: 'Unexpected response format from Anthropic API.',
+        });
+        if (!res.ok) {
+          return chatFailure(res.error, res.authExpired ? { authExpired: true } : {});
+        }
+        text = res.data.content
+          .filter((c) => c.type === 'text' && c.text)
+          .map((c) => c.text)
+          .join('\n');
+        model = res.data.model;
+        inputTokens = res.data.usage?.input_tokens ?? 0;
+        outputTokens = res.data.usage?.output_tokens ?? 0;
+        if (text) options.onDelta?.(text);
       }
 
-      const text = res.data.content
-        .filter((c) => c.type === 'text' && c.text)
-        .map((c) => c.text)
-        .join('\n');
-
-      const inputTokens = res.data.usage?.input_tokens ?? 0;
-      const outputTokens = res.data.usage?.output_tokens ?? 0;
       const totalTokens = inputTokens + outputTokens;
-
       const reqLimit =
         typeof rateLimits.requestsLimit === 'number' ? rateLimits.requestsLimit : null;
       const reqRem =
@@ -348,13 +388,14 @@ export class ClaudeProvider implements ProviderAdapter {
       return {
         ok: true,
         replyText: text || '(No text returned)',
-        modelName: res.data.model ?? auth.model,
+        modelName: model ?? auth.model,
         inputTokens,
         outputTokens,
         totalTokens,
         estimatedCostUsd:
-          estimateCostUsd('claude', res.data.model ?? auth.model, inputTokens, outputTokens).costUsd ?? 0,
+          estimateCostUsd('claude', model ?? auth.model, inputTokens, outputTokens).costUsd ?? 0,
         rateLimitSnapshot,
+        streamed,
       };
     } catch (err) {
       return chatFailureFromError(err, 'Anthropic chat request failed.', 'Anthropic');

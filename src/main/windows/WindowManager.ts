@@ -2,10 +2,12 @@ import { app, BrowserWindow, screen, shell } from 'electron';
 import path from 'path';
 import type {
   AppSettings,
+  BubbleOpenPayload,
   DashboardSnapshot,
   DashboardTab,
   GenieSize,
   MascotEventPayload,
+  SettingsSection,
   UpdateState,
 } from '@shared/types';
 import type { SettingsManager } from '@main/settings/SettingsManager';
@@ -22,6 +24,40 @@ const MASCOT_DIMENSIONS: Record<GenieSize, { width: number; height: number }> = 
   xl: { width: 410, height: 450 },
 };
 
+/** N-08: compact chat bubble. */
+export const BUBBLE_DIMENSIONS = { width: 380, height: 460 };
+
+/** Background colour per dashboard theme (avoids a white flash before CSS loads). */
+export function themeBackground(theme: AppSettings['theme']): string {
+  if (theme === 'light') return '#f4f7fb';
+  if (theme === 'high_contrast') return '#000000';
+  return '#090e1f';
+}
+
+/**
+ * Places the bubble beside the mascot (left if it fits, otherwise right), clamped to the work area.
+ * Pure for unit tests.
+ */
+export function computeBubblePlacement(
+  mascot: { x: number; y: number; width: number; height: number } | null,
+  workArea: { x: number; y: number; width: number; height: number },
+  size: { width: number; height: number } = BUBBLE_DIMENSIONS,
+  gap = 8
+): { x: number; y: number } {
+  const clampX = (x: number) => Math.max(workArea.x, Math.min(workArea.x + workArea.width - size.width, x));
+  const clampY = (y: number) => Math.max(workArea.y, Math.min(workArea.y + workArea.height - size.height, y));
+  if (!mascot) {
+    return {
+      x: clampX(workArea.x + workArea.width - size.width - 24),
+      y: clampY(workArea.y + workArea.height - size.height - 24),
+    };
+  }
+  const leftX = mascot.x - size.width - gap;
+  const x = leftX >= workArea.x ? leftX : mascot.x + mascot.width + gap;
+  const y = mascot.y + mascot.height - size.height;
+  return { x: clampX(x), y: clampY(y) };
+}
+
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'console.anthropic.com',
   'docs.anthropic.com',
@@ -34,8 +70,14 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
 export class WindowManager {
   public mascotWindow: BrowserWindow | null = null;
   public dashboardWindow: BrowserWindow | null = null;
+  public bubbleWindow: BrowserWindow | null = null;
   private isQuitting = false;
   private displayListenersRegistered = false;
+  /** N-14: hidden because of full-screen / presentation / DND, independent of mascotMinimized. */
+  private contextHidden = false;
+  /** Last click-through state requested by the mascot renderer (read by the e2e smoke test). */
+  public mascotIgnoringMouse = false;
+  private pendingBubblePayload: BubbleOpenPayload | null = null;
 
   constructor(private settings: SettingsManager) {}
 
@@ -111,11 +153,13 @@ export class WindowManager {
     return app.isPackaged ? prodPath : devPath;
   }
 
-  private getRendererUrl(page: 'mascot' | 'dashboard'): string {
-    if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
+  private getRendererUrl(page: 'mascot' | 'dashboard' | 'bubble'): string {
+    // N-17: the Playwright smoke test runs the built renderer (dist/) without a dev server.
+    const e2eBuilt = !app.isPackaged && process.env.GENIE_E2E === '1';
+    if (!app.isPackaged && !e2eBuilt && process.env.VITE_DEV_SERVER_URL) {
       return `${process.env.VITE_DEV_SERVER_URL}/${page}.html`;
     }
-    if (!app.isPackaged) {
+    if (!app.isPackaged && !e2eBuilt) {
       return `http://localhost:5173/${page}.html`;
     }
     return `file://${path.join(__dirname, '..', '..', 'dist', `${page}.html`)}`;
@@ -207,7 +251,7 @@ export class WindowManager {
     win.loadURL(this.getRendererUrl('mascot'));
 
     win.once('ready-to-show', () => {
-      if (!current.mascotMinimized) {
+      if (!current.mascotMinimized && !this.contextHidden) {
         win.showInactive();
         // Welcome animation on launch
         setTimeout(() => {
@@ -229,12 +273,15 @@ export class WindowManager {
     return win;
   }
 
-  public createOrShowDashboard(tab?: DashboardTab): BrowserWindow {
+  public createOrShowDashboard(tab?: DashboardTab, section?: SettingsSection): BrowserWindow {
     const current = this.settings.get();
 
     if (this.dashboardWindow && !this.dashboardWindow.isDestroyed()) {
       if (tab) {
         this.dashboardWindow.webContents.send('event:dashboard-tab', tab);
+      }
+      if (section) {
+        this.dashboardWindow.webContents.send('event:dashboard-section', section);
       }
       if (this.dashboardWindow.isMinimized()) {
         this.dashboardWindow.restore();
@@ -269,7 +316,7 @@ export class WindowManager {
       y,
       frame: false,
       transparent: false,
-      backgroundColor: current.theme === 'dark' ? '#090e1f' : '#f4f7fb',
+      backgroundColor: themeBackground(current.theme),
       resizable: true,
       show: false,
       title: 'AI Genie Mascot — Usage Dashboard',
@@ -290,6 +337,9 @@ export class WindowManager {
       win.focus();
       if (tab) {
         win.webContents.send('event:dashboard-tab', tab);
+      }
+      if (section) {
+        win.webContents.send('event:dashboard-section', section);
       }
     });
 
@@ -330,7 +380,7 @@ export class WindowManager {
       this.mascotWindow.setAlwaysOnTop(updated.alwaysOnTop, 'floating');
       this.mascotWindow.setOpacity(updated.transparency);
 
-      if (updated.mascotMinimized) {
+      if (updated.mascotMinimized || this.contextHidden) {
         this.mascotWindow.hide();
       } else if (!this.mascotWindow.isVisible()) {
         this.mascotWindow.showInactive();
@@ -352,6 +402,119 @@ export class WindowManager {
 
     // Broadcast updated settings to all open renderer windows
     this.broadcast('event:settings-updated', updated);
+  }
+
+  /** N-14: hide or restore the mascot for context reasons without touching mascotMinimized. */
+  public setContextHidden(hidden: boolean): void {
+    if (this.contextHidden === hidden) return;
+    this.contextHidden = hidden;
+    const win = this.mascotWindow;
+    if (!win || win.isDestroyed()) return;
+    if (hidden) {
+      win.hide();
+      this.hideBubble();
+    } else if (!this.settings.get().mascotMinimized) {
+      win.showInactive();
+    }
+  }
+
+  public isContextHidden(): boolean {
+    return this.contextHidden;
+  }
+
+  /** N-16: default spot (bottom-right of the primary display's work area). */
+  public computeDefaultMascotPosition(): { x: number; y: number; displayId: number } {
+    const dims = MASCOT_DIMENSIONS[this.settings.get().genieSize];
+    const primary = screen.getPrimaryDisplay();
+    const wa = primary.workArea;
+    return resolveSafeMascotPlacement(
+      { x: wa.x + wa.width - dims.width - 24, y: wa.y + wa.height - dims.height - 24, displayId: primary.id },
+      dims.width,
+      dims.height,
+      this.getDisplayWorkAreas()
+    );
+  }
+
+  // ---------------------------------------------------------------- N-08 chat bubble
+
+  public isBubbleVisible(): boolean {
+    return Boolean(this.bubbleWindow && !this.bubbleWindow.isDestroyed() && this.bubbleWindow.isVisible());
+  }
+
+  public toggleBubble(payload: BubbleOpenPayload): void {
+    if (this.isBubbleVisible()) this.hideBubble();
+    else this.showBubble(payload);
+  }
+
+  public showBubble(payload: BubbleOpenPayload): BrowserWindow {
+    const current = this.settings.get();
+    const mascotBounds =
+      this.mascotWindow && !this.mascotWindow.isDestroyed() && this.mascotWindow.isVisible()
+        ? this.mascotWindow.getBounds()
+        : null;
+    const display = mascotBounds ? screen.getDisplayMatching(mascotBounds) : screen.getPrimaryDisplay();
+    const pos = computeBubblePlacement(mascotBounds, display.workArea);
+
+    if (this.bubbleWindow && !this.bubbleWindow.isDestroyed()) {
+      this.bubbleWindow.setPosition(pos.x, pos.y, false);
+      this.bubbleWindow.webContents.send('event:bubble-open', payload);
+      this.bubbleWindow.show();
+      this.bubbleWindow.focus();
+      return this.bubbleWindow;
+    }
+
+    const win = new BrowserWindow({
+      width: BUBBLE_DIMENSIONS.width,
+      height: BUBBLE_DIMENSIONS.height,
+      x: pos.x,
+      y: pos.y,
+      frame: false,
+      resizable: false,
+      maximizable: false,
+      minimizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      show: false,
+      backgroundColor: themeBackground(current.theme),
+      title: 'AI Genie — Quick Chat',
+      icon: this.getIconPath(),
+      webPreferences: {
+        preload: this.getPreloadPath(),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    this.hardenWindow(win);
+    win.setAlwaysOnTop(true, 'floating');
+    this.pendingBubblePayload = payload;
+    win.loadURL(this.getRendererUrl('bubble'));
+    win.webContents.once('did-finish-load', () => {
+      if (this.pendingBubblePayload) {
+        win.webContents.send('event:bubble-open', this.pendingBubblePayload);
+        this.pendingBubblePayload = null;
+      }
+    });
+    win.once('ready-to-show', () => {
+      win.show();
+      win.focus();
+    });
+    win.on('close', (event) => {
+      if (!this.isQuitting) {
+        event.preventDefault();
+        win.hide();
+      }
+    });
+    win.on('closed', () => {
+      this.bubbleWindow = null;
+    });
+    this.bubbleWindow = win;
+    return win;
+  }
+
+  public hideBubble(): void {
+    if (this.bubbleWindow && !this.bubbleWindow.isDestroyed()) this.bubbleWindow.hide();
   }
 
   public moveMascotBy(deltaX: number, deltaY: number): void {
@@ -404,8 +567,25 @@ export class WindowManager {
     this.broadcast('event:update-state', state);
   }
 
+  /** Sends to the mascot only (e.g. streaming mouth movement). */
+  public sendToMascot(channel: string, payload: unknown): void {
+    if (this.mascotWindow && !this.mascotWindow.isDestroyed()) {
+      this.mascotWindow.webContents.send(channel, payload);
+    }
+  }
+
+  public sendToBubble(channel: string, payload: unknown): void {
+    if (this.bubbleWindow && !this.bubbleWindow.isDestroyed()) {
+      this.bubbleWindow.webContents.send(channel, payload);
+    }
+  }
+
+  public broadcastAll(channel: string, payload: unknown): void {
+    this.broadcast(channel, payload);
+  }
+
   private broadcast(channel: string, payload: unknown): void {
-    for (const win of [this.mascotWindow, this.dashboardWindow]) {
+    for (const win of [this.mascotWindow, this.dashboardWindow, this.bubbleWindow]) {
       if (win && !win.isDestroyed()) {
         win.webContents.send(channel, payload);
       }

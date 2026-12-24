@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import {
   LayoutDashboard,
   BarChart3,
@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Sun,
   Moon,
+  Contrast,
   Minus,
   X,
   ShieldAlert,
@@ -18,40 +19,74 @@ import {
   Sparkles,
   Download,
   RotateCcw,
+  EyeOff,
 } from 'lucide-react';
 import type {
   AppSettings,
+  ContextState,
   DashboardSnapshot,
+  DashboardTheme,
   DataProvenance,
   DashboardTab,
+  HotkeyStatus,
   ManualUsageEntryInput,
   ProviderConnectionConfig,
   ProviderId,
+  SettingsSection,
   UpdateChannel,
   UpdateState,
 } from '@shared/types';
-import { t } from '@shared/i18n';
+import type { MessageKey } from '@shared/i18n';
+import { I18nProvider, useI18n } from '@renderer/shared/i18n';
+import { applyThemeClasses, nextTabIndex, useReducedMotion } from '@renderer/shared/accessibility';
 import { OverviewTab } from './components/OverviewTab';
-import { AnalyticsTab } from './components/AnalyticsTab';
-import { ConnectionsTab } from './components/ConnectionsTab';
-import { QuickChatTab } from './components/QuickChatTab';
-import { SettingsTab } from './components/SettingsTab';
-import { WhatsNewModal } from './components/WhatsNewModal';
 import {
   collectVisibleProvenances,
   FirstTimeProvenanceCallout,
   ProvenanceExplainContext,
   ProvenanceLegendModal,
 } from './components/ProvenanceLegend';
-import { DigestModal } from './components/DigestModal';
-import { OnboardingWizard } from './components/OnboardingWizard';
+
+// N-15 (PERF-03): tabs and modals load on first use instead of in the initial bundle.
+const AnalyticsTab = lazy(() => import('./components/AnalyticsTab').then((m) => ({ default: m.AnalyticsTab })));
+const ConnectionsTab = lazy(() =>
+  import('./components/ConnectionsTab').then((m) => ({ default: m.ConnectionsTab }))
+);
+const QuickChatTab = lazy(() => import('./components/QuickChatTab').then((m) => ({ default: m.QuickChatTab })));
+const SettingsTab = lazy(() => import('./components/SettingsTab').then((m) => ({ default: m.SettingsTab })));
+const WhatsNewModal = lazy(() => import('./components/WhatsNewModal').then((m) => ({ default: m.WhatsNewModal })));
+const DigestModal = lazy(() => import('./components/DigestModal').then((m) => ({ default: m.DigestModal })));
+const OnboardingWizard = lazy(() =>
+  import('./components/OnboardingWizard').then((m) => ({ default: m.OnboardingWizard }))
+);
+
+const NEXT_THEME: Record<DashboardTheme, DashboardTheme> = {
+  dark: 'light',
+  light: 'high_contrast',
+  high_contrast: 'dark',
+};
 
 export const DashboardApp: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  return (
+    <I18nProvider lang={settings?.language ?? 'en'}>
+      <DashboardShell settings={settings} setSettings={setSettings} />
+    </I18nProvider>
+  );
+};
+
+const DashboardShell: React.FC<{
+  settings: AppSettings | null;
+  setSettings: (s: AppSettings) => void;
+}> = ({ settings, setSettings }) => {
+  const { t, locale } = useI18n();
+  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+  const [focusSection, setFocusSection] = useState<{ section: SettingsSection; nonce: number } | null>(null);
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [configs, setConfigs] = useState<Record<ProviderId, ProviderConnectionConfig> | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [contextState, setContextState] = useState<ContextState | null>(null);
+  const [hotkeyStatus, setHotkeyStatus] = useState<HotkeyStatus | null>(null);
   const [showWhatsNewManual, setShowWhatsNewManual] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [legendFocus, setLegendFocus] = useState<DataProvenance | null | undefined>(undefined);
@@ -59,6 +94,7 @@ export const DashboardApp: React.FC = () => {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [dismissedDigestIds, setDismissedDigestIds] = useState<number[]>([]);
   const onboardingDecidedRef = useRef(false);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [, setClockTick] = useState(0);
 
   // Recalculate countdowns & detect local system clock changes automatically
@@ -70,11 +106,13 @@ export const DashboardApp: React.FC = () => {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [s, snap, cfgs, upd] = await Promise.all([
+    const [s, snap, cfgs, upd, ctx, hk] = await Promise.all([
       window.genieAPI.getSettings(),
       window.genieAPI.getDashboardSnapshot(),
       window.genieAPI.getProviderConfigs(),
       window.genieAPI.getUpdateState(),
+      window.genieAPI.getContextState(),
+      window.genieAPI.getHotkeyStatus(),
     ]);
     setSettings(s);
     // R-12: decide once, at first load, so the wizard doesn't vanish mid-flow when a
@@ -86,39 +124,39 @@ export const DashboardApp: React.FC = () => {
     setSnapshot(snap);
     setConfigs(cfgs);
     setUpdateState(upd);
-  }, []);
+    setContextState(ctx);
+    setHotkeyStatus(hk);
+  }, [setSettings]);
 
   useEffect(() => {
     void loadAll();
 
-    const unsubSettings = window.genieAPI.onSettingsUpdated((updated) => {
-      setSettings(updated);
-    });
-    const unsubDash = window.genieAPI.onDashboardUpdated((updated) => {
-      setSnapshot(updated);
-      void window.genieAPI.getProviderConfigs().then(setConfigs);
-    });
-    const unsubTab = window.genieAPI.onDashboardTabChanged((tab) => {
-      setActiveTab(tab);
-    });
-    const unsubUpdate = window.genieAPI.onUpdateStateChanged((upd) => {
-      setUpdateState(upd);
-    });
+    const unsubs = [
+      window.genieAPI.onSettingsUpdated((updated) => setSettings(updated)),
+      window.genieAPI.onDashboardUpdated((updated) => {
+        setSnapshot(updated);
+        void window.genieAPI.getProviderConfigs().then(setConfigs);
+      }),
+      window.genieAPI.onDashboardTabChanged((tab) => setActiveTab(tab)),
+      // N-16: menu entries deep-link to a Settings section.
+      window.genieAPI.onDashboardSection((section) => {
+        setActiveTab('settings');
+        setFocusSection({ section, nonce: Date.now() });
+      }),
+      window.genieAPI.onUpdateStateChanged((upd) => setUpdateState(upd)),
+      window.genieAPI.onContextStateChanged((ctx) => setContextState(ctx)),
+      window.genieAPI.onHotkeyStatus((hk) => setHotkeyStatus(hk)),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [loadAll, setSettings]);
 
-    return () => {
-      unsubSettings();
-      unsubDash();
-      unsubTab();
-      unsubUpdate();
-    };
-  }, [loadAll]);
-
-  const isDark = (settings?.theme ?? 'dark') === 'dark';
-  const strings = t(settings?.language ?? 'en');
+  const theme: DashboardTheme = settings?.theme ?? 'dark';
+  const isDark = theme !== 'light';
+  const reducedMotion = useReducedMotion(settings?.reduceMotion);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDark);
-  }, [isDark]);
+    applyThemeClasses(theme, reducedMotion);
+  }, [theme, reducedMotion]);
 
   const handleSyncAll = async () => {
     setSyncing(true);
@@ -169,11 +207,11 @@ export const DashboardApp: React.FC = () => {
     setShowDigest(true);
     void window.genieAPI.triggerMascotAnimation({
       animation: 'celebrate',
-      bubbleText: 'Ta-da! Here is your weekly recap.',
+      bubbleText: t('shell.digestBubble'),
       bubbleDurationMs: 4000,
       sound: 'celebrate',
     });
-  }, []);
+  }, [t]);
 
   const handleLogManual = async (entry: ManualUsageEntryInput) => {
     const updated = await window.genieAPI.logManualUsage(entry);
@@ -181,25 +219,45 @@ export const DashboardApp: React.FC = () => {
   };
 
   const navItems: Array<{ id: DashboardTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'overview', label: strings.navOverview, icon: LayoutDashboard },
-    { id: 'daily', label: strings.navDaily, icon: CalendarClock },
-    { id: 'weekly', label: strings.navWeekly, icon: CalendarRange },
-    { id: 'analytics', label: strings.navAnalytics, icon: BarChart3 },
-    { id: 'connections', label: strings.navConnections, icon: Plug },
-    { id: 'chat', label: strings.navChat, icon: MessageSquare },
-    { id: 'settings', label: strings.navSettings, icon: Settings },
+    { id: 'overview', label: t('nav.overview'), icon: LayoutDashboard },
+    { id: 'daily', label: t('nav.daily'), icon: CalendarClock },
+    { id: 'weekly', label: t('nav.weekly'), icon: CalendarRange },
+    { id: 'analytics', label: t('nav.analytics'), icon: BarChart3 },
+    { id: 'connections', label: t('nav.connections'), icon: Plug },
+    { id: 'chat', label: t('nav.chat'), icon: MessageSquare },
+    { id: 'settings', label: t('nav.settings'), icon: Settings },
   ];
 
+  // N-13: arrow keys move between tabs (roving tabindex).
+  const onTabKeyDown = (e: React.KeyboardEvent, index: number) => {
+    const next = nextTabIndex(e.key, index, navItems.length);
+    if (next === null) return;
+    e.preventDefault();
+    setActiveTab(navItems[next].id);
+    tabRefs.current[next]?.focus();
+  };
+
+  const health = snapshot?.overall.overallHealth;
   const healthColor =
-    snapshot?.overall.overallHealth === 'healthy'
+    health === 'healthy'
       ? 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30'
-      : snapshot?.overall.overallHealth === 'degraded'
+      : health === 'degraded'
         ? 'text-amber-400 bg-amber-500/15 border-amber-500/30'
-        : snapshot?.overall.overallHealth === 'offline'
+        : health === 'offline'
           ? 'text-rose-400 bg-rose-500/15 border-rose-500/30'
           : 'text-slate-400 bg-slate-500/15 border-slate-500/30';
 
+  const themeIcon = theme === 'dark' ? <Sun className="w-4 h-4" /> : theme === 'light' ? <Contrast className="w-4 h-4" /> : <Moon className="w-4 h-4" />;
+  const nextThemeLabel = t(`shell.theme.switchTo.${NEXT_THEME[theme]}` as MessageKey);
+
+  const loading = (
+    <div role="status" className="h-40 flex items-center justify-center text-sm text-slate-400">
+      {t('shell.loading')}
+    </div>
+  );
+
   return (
+    <MotionConfig reducedMotion={reducedMotion ? 'always' : 'never'}>
     <ProvenanceExplainContext.Provider value={explainProvenance}>
     <div
       className={`h-screen w-screen flex flex-col overflow-hidden ${
@@ -208,6 +266,12 @@ export const DashboardApp: React.FC = () => {
           : 'bg-gradient-to-br from-slate-50 via-sky-50/40 to-indigo-50/40 text-slate-900'
       }`}
     >
+      <a
+        href="#dashboard-main"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-lg focus:bg-cyan-500 focus:text-slate-950"
+      >
+        {t('shell.skipToContent')}
+      </a>
       {/* Frameless Custom Titlebar */}
       <header
         className={`drag-region h-12 px-4 flex items-center justify-between border-b shrink-0 ${
@@ -215,22 +279,22 @@ export const DashboardApp: React.FC = () => {
         } backdrop-blur-md`}
       >
         <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-purple-600 flex items-center justify-center shadow-glow">
+          <div aria-hidden="true" className="w-7 h-7 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-purple-600 flex items-center justify-center shadow-glow">
             <Sparkles className="w-4 h-4 text-white" />
           </div>
           <div>
-            <div className="text-xs font-bold leading-none">{strings.appName}</div>
-            <div className="text-[10px] text-slate-400 mt-0.5">{strings.tagline}</div>
+            <h1 className="text-xs font-bold leading-none">{t('app.name')}</h1>
+            <div className="text-[10px] text-slate-400 mt-0.5">{t('app.tagline')}</div>
           </div>
         </div>
 
         <div className="no-drag flex items-center gap-2">
-          {snapshot && (
+          {snapshot && health && (
             <span
               className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border ${healthColor}`}
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-current" />
-              {strings.apiHealth}: {snapshot.overall.overallHealth}
+              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-current" />
+              {t('shell.apiHealth')}: {t(`shell.health.${health}` as MessageKey)}
             </span>
           )}
 
@@ -238,27 +302,30 @@ export const DashboardApp: React.FC = () => {
             type="button"
             disabled={syncing}
             onClick={handleSyncAll}
+            aria-busy={syncing}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-500/15 text-cyan-400 border border-cyan-500/35 hover:bg-cyan-500/25 transition"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            {syncing ? strings.syncing : strings.syncNow}
+            <RefreshCw aria-hidden="true" className={`w-3.5 h-3.5 ${syncing && !reducedMotion ? 'animate-spin' : ''}`} />
+            {syncing ? t('shell.syncing') : t('shell.syncNow')}
           </button>
 
           <button
             type="button"
-            onClick={() => void handleUpdateSettings({ theme: isDark ? 'light' : 'dark' })}
-            title="Toggle Dark / Light Theme"
+            onClick={() => void handleUpdateSettings({ theme: NEXT_THEME[theme] })}
+            title={nextThemeLabel}
+            aria-label={nextThemeLabel}
             className={`p-1.5 rounded-lg transition ${
               isDark ? 'hover:bg-slate-800 text-amber-300' : 'hover:bg-slate-200 text-indigo-600'
             }`}
           >
-            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            {themeIcon}
           </button>
 
           <button
             type="button"
             onClick={() => void window.genieAPI.minimizeDashboard()}
-            title="Minimize"
+            title={t('shell.minimize')}
+            aria-label={t('shell.minimize')}
             className={`p-1.5 rounded-lg transition ${
               isDark ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-200 text-slate-600'
             }`}
@@ -269,7 +336,8 @@ export const DashboardApp: React.FC = () => {
           <button
             type="button"
             onClick={() => void window.genieAPI.closeDashboard()}
-            title="Hide Dashboard (Genie stays active)"
+            title={t('shell.hide')}
+            aria-label={t('shell.hide')}
             className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-500/20 hover:text-rose-400 transition"
           >
             <X className="w-4 h-4" />
@@ -285,28 +353,39 @@ export const DashboardApp: React.FC = () => {
             isDark ? 'border-slate-800/80 bg-slate-950/35' : 'border-slate-200 bg-white/60'
           }`}
         >
-          <nav className="space-y-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition ${
-                    active
-                      ? 'bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-400 border border-cyan-500/35 shadow-sm'
-                      : isDark
-                        ? 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
+          <nav aria-label={t('shell.navLabel')}>
+            <div role="tablist" aria-orientation="vertical" className="space-y-1">
+              {navItems.map((item, index) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    ref={(el) => {
+                      tabRefs.current[index] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    id={`tab-${item.id}`}
+                    aria-selected={active}
+                    aria-controls="dashboard-main"
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => setActiveTab(item.id)}
+                    onKeyDown={(e) => onTabKeyDown(e, index)}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition ${
+                      active
+                        ? 'bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-cyan-400 border border-cyan-500/35 shadow-sm'
+                        : isDark
+                          ? 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Icon aria-hidden="true" className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </nav>
 
           {/* Footer Meta */}
@@ -320,30 +399,30 @@ export const DashboardApp: React.FC = () => {
             {/* SEC-03: reflect the real vault mechanism instead of a hardcoded label */}
             {!snapshot ? (
               <div className="flex items-center gap-1.5 font-semibold">
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Checking key vault…</span>
+                <ShieldCheck aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('shell.vaultChecking')}</span>
               </div>
             ) : snapshot.encryptionStatus.available ? (
               <div
                 className="flex items-center gap-1.5 text-emerald-400 font-semibold"
                 title={snapshot.encryptionStatus.mechanism}
               >
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <ShieldCheck aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{snapshot.encryptionStatus.mechanism}</span>
               </div>
             ) : (
               <div
                 className="flex items-center gap-1.5 text-rose-400 font-semibold"
-                title="OS credential protection is unavailable. API keys cannot be saved."
+                title={t('shell.vaultUnavailableHint')}
               >
-                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Key vault unavailable</span>
+                <ShieldAlert aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('shell.vaultUnavailable')}</span>
               </div>
             )}
             <div>
-              {strings.lastUpdated}:{' '}
+              {t('shell.lastUpdated')}:{' '}
               {snapshot
-                ? new Date(snapshot.generatedAt).toLocaleTimeString([], {
+                ? new Date(snapshot.generatedAt).toLocaleTimeString(locale, {
                     hour: '2-digit',
                     minute: '2-digit',
                     second: '2-digit',
@@ -354,18 +433,46 @@ export const DashboardApp: React.FC = () => {
         </aside>
 
         {/* Scrollable Content Pane */}
-        <main className="flex-1 overflow-y-auto p-5 space-y-4">
+        <main
+          id="dashboard-main"
+          role="tabpanel"
+          aria-labelledby={`tab-${activeTab}`}
+          tabIndex={-1}
+          className="flex-1 overflow-y-auto p-5 space-y-4"
+        >
+          <div aria-live="polite" className="space-y-4">
+          {contextState?.hidden && (
+            <div className="rounded-2xl border border-indigo-500/35 bg-indigo-950/35 px-4 py-2.5 text-xs text-indigo-100 flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2">
+                <EyeOff aria-hidden="true" className="w-3.5 h-3.5" />
+                {t(`shell.contextHidden.${contextState.reason ?? 'dnd_manual'}` as MessageKey)}
+              </span>
+              {contextState.reason === 'dnd_manual' && settings && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleUpdateSettings({
+                      contextAwareness: { ...settings.contextAwareness, dndManual: false },
+                    })
+                  }
+                  className="px-3 py-1 rounded-lg bg-indigo-500 text-white font-semibold hover:bg-indigo-400 transition"
+                >
+                  {t('shell.contextHidden.turnOff')}
+                </button>
+              )}
+            </div>
+          )}
           {snapshot?.networkOffline && (
             <div className="rounded-2xl border border-sky-500/35 bg-sky-950/35 px-4 py-2.5 text-xs text-sky-200 flex items-center justify-between gap-2">
               <span>
-                <strong>Offline Mode:</strong> Internet connection unavailable. Displaying cached usage data until connectivity returns.
+                <strong>{t('shell.offline.title')}</strong> {t('shell.offline.body')}
               </span>
             </div>
           )}
           {snapshot?.databaseRecovery?.recovered && (
             <div className="rounded-2xl border border-amber-500/40 bg-amber-950/35 px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-2">
               <span>
-                <strong>Database Recovered:</strong> Previous database file was corrupted and backed up safely. A fresh SQLite database has been initialized.
+                <strong>{t('shell.recovered.title')}</strong> {t('shell.recovered.body')}
               </span>
             </div>
           )}
@@ -374,12 +481,18 @@ export const DashboardApp: React.FC = () => {
               <span>
                 <strong>
                   {updateState.status === 'downloaded'
-                    ? `Update v${updateState.availableVersion} Ready:`
+                    ? t('shell.update.ready', { version: updateState.availableVersion ?? '' })
                     : updateState.status === 'downloading'
-                      ? `Downloading v${updateState.availableVersion} (${updateState.downloadPercent ?? 0}%)...`
-                      : `Signed Update v${updateState.availableVersion} Available (${updateState.channel}):`}
+                      ? t('shell.update.downloading', {
+                          version: updateState.availableVersion ?? '',
+                          percent: updateState.downloadPercent ?? 0,
+                        })
+                      : t('shell.update.available', {
+                          version: updateState.availableVersion ?? '',
+                          channel: updateState.channel,
+                        })}
                 </strong>{' '}
-                {updateState.releaseNotes[0] ?? 'Includes the latest security and feature improvements.'}
+                {updateState.releaseNotes[0] ?? t('shell.update.defaultNotes')}
               </span>
               <div className="flex items-center gap-2 shrink-0">
                 {updateState.status === 'available' && (
@@ -388,7 +501,7 @@ export const DashboardApp: React.FC = () => {
                     onClick={() => void window.genieAPI.downloadUpdate().then(setUpdateState)}
                     className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-cyan-500 text-slate-950 font-semibold hover:bg-cyan-400 transition"
                   >
-                    <Download className="w-3.5 h-3.5" /> Download
+                    <Download aria-hidden="true" className="w-3.5 h-3.5" /> {t('shell.update.download')}
                   </button>
                 )}
                 {updateState.status === 'downloaded' && (
@@ -397,7 +510,7 @@ export const DashboardApp: React.FC = () => {
                     onClick={() => void window.genieAPI.installUpdate()}
                     className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 transition"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" /> Restart &amp; Install
+                    <RotateCcw aria-hidden="true" className="w-3.5 h-3.5" /> {t('shell.update.install')}
                   </button>
                 )}
               </div>
@@ -406,7 +519,7 @@ export const DashboardApp: React.FC = () => {
           {pendingDigestNotice && (
             <div className="rounded-2xl border border-purple-500/40 bg-purple-950/35 px-4 py-2.5 text-xs text-purple-100 flex flex-wrap items-center justify-between gap-2">
               <span>
-                <strong>Your weekly recap is ready.</strong> The Genie has a summary of last week's AI usage.
+                <strong>{t('shell.digest.title')}</strong> {t('shell.digest.body')}
               </span>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -417,11 +530,12 @@ export const DashboardApp: React.FC = () => {
                   }}
                   className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-purple-500 text-white font-semibold hover:bg-purple-400 transition"
                 >
-                  <Sparkles className="w-3.5 h-3.5" /> Show recap
+                  <Sparkles aria-hidden="true" className="w-3.5 h-3.5" /> {t('shell.digest.show')}
                 </button>
               </div>
             </div>
           )}
+          </div>
           {snapshot && settings && !showOnboarding && unseenProvenances.length > 0 && (
             <FirstTimeProvenanceCallout
               unseen={unseenProvenances}
@@ -435,10 +549,11 @@ export const DashboardApp: React.FC = () => {
             />
           )}
           {!snapshot || !settings ? (
-            <div className="h-full flex items-center justify-center text-sm text-slate-400">
-              Summoning Genie Dashboard...
+            <div role="status" className="h-full flex items-center justify-center text-sm text-slate-400">
+              {t('shell.summoning')}
             </div>
           ) : (
+            <Suspense fallback={loading}>
             <AnimatePresence mode="wait">
               <motion.div
                 key={activeTab}
@@ -487,6 +602,11 @@ export const DashboardApp: React.FC = () => {
                     settings={settings}
                     updateState={updateState}
                     isDark={isDark}
+                    vaultAvailable={snapshot.encryptionStatus.available}
+                    configs={configs}
+                    hotkeyStatus={hotkeyStatus}
+                    contextState={contextState}
+                    focusSection={focusSection}
                     onUpdate={handleUpdateSettings}
                     onCheckForUpdates={async () => {
                       const upd = await window.genieAPI.checkForUpdates();
@@ -518,10 +638,12 @@ export const DashboardApp: React.FC = () => {
                 )}
               </motion.div>
             </AnimatePresence>
+            </Suspense>
           )}
         </main>
       </div>
 
+      <Suspense fallback={null}>
       {/* Genie "What's New" Release Notes Panel */}
       <AnimatePresence>
         {updateState && (updateState.whatsNewPending || showWhatsNewManual) && (
@@ -565,7 +687,9 @@ export const DashboardApp: React.FC = () => {
           onDone={() => setShowOnboarding(false)}
         />
       )}
+      </Suspense>
     </div>
     </ProvenanceExplainContext.Provider>
+    </MotionConfig>
   );
 };

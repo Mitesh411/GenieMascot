@@ -1,4 +1,5 @@
-import type { AppSettings, ProviderBudget, ProviderId } from './types';
+import type { AppSettings, ContextAwarenessPreferences, ProviderBudget, ProviderId } from './types';
+import { DEFAULT_GLOBAL_HOTKEY } from './hotkey';
 
 export const DEFAULT_PROVIDER_BUDGET: ProviderBudget = {
   monthlyUsd: null,
@@ -11,6 +12,19 @@ export const DEFAULT_BUDGETS: Record<ProviderId, ProviderBudget> = {
   gemini: { ...DEFAULT_PROVIDER_BUDGET },
   codex: { ...DEFAULT_PROVIDER_BUDGET },
 };
+
+export const DEFAULT_CONTEXT_AWARENESS: ContextAwarenessPreferences = {
+  hideInFullscreen: true,
+  respectFocusAssist: true,
+  dndManual: false,
+  dndScheduleEnabled: false,
+  dndStart: '22:00',
+  dndEnd: '07:00',
+  dndDays: [0, 1, 2, 3, 4, 5, 6],
+};
+
+/** N-10: retention choices offered in Settings (null = keep forever). */
+export const RETENTION_CHOICES: Array<number | null> = [30, 90, 365, null];
 
 /** Single source of default settings for the main process and both renderers. */
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -44,4 +58,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   onboardingCompleted: false,
   seenProvenanceExplainers: [],
   budgets: DEFAULT_BUDGETS,
+  chatEncryptionEnabled: false,
+  historyRetentionDays: null,
+  globalHotkeyEnabled: true,
+  globalHotkey: DEFAULT_GLOBAL_HOTKEY,
+  quickActionProvider: 'auto',
+  contextAwareness: DEFAULT_CONTEXT_AWARENESS,
+  reduceMotion: 'system',
 };

@@ -33,7 +33,28 @@ export type GenieAppearance =
 
 export type GenieSize = 'small' | 'medium' | 'large' | 'xl';
 
-export type DashboardTheme = 'dark' | 'light';
+export type DashboardTheme = 'dark' | 'light' | 'high_contrast';
+
+/** N-13: follow the Windows "Show animations" setting, or force reduced motion on / off. */
+export type ReduceMotionPreference = 'system' | 'on' | 'off';
+
+/** N-14: when the Genie steps out of the way. */
+export interface ContextAwarenessPreferences {
+  /** Hide during full-screen apps, games and presentations. */
+  hideInFullscreen: boolean;
+  /** Hide and stay quiet while Windows reports quiet time / Focus Assist. */
+  respectFocusAssist: boolean;
+  /** Manual "Do not disturb" switch (tray menu or Settings). */
+  dndManual: boolean;
+  dndScheduleEnabled: boolean;
+  /** Local time, "HH:MM" (24h). The window may cross midnight. */
+  dndStart: string;
+  dndEnd: string;
+  /** Days the schedule applies, 0 = Sunday … 6 = Saturday (day the window starts). */
+  dndDays: number[];
+}
+
+export type QuickActionId = 'summarize' | 'explain' | 'translate' | 'fix_grammar';
 
 export type SupportedLanguage = 'en' | 'es' | 'fr' | 'de' | 'ja' | 'hi';
 
@@ -50,7 +71,8 @@ export type GenieAnimationState =
   | 'celebrate'
   | 'magic_wand'
   | 'notify'
-  | 'goodbye';
+  | 'goodbye'
+  | 'speaking';
 
 export type DashboardTab =
   | 'overview'
@@ -394,6 +416,19 @@ export interface AppSettings {
   seenProvenanceExplainers: DataProvenance[];
   /** N-03: monthly budgets & caps per provider. */
   budgets: Record<ProviderId, ProviderBudget>;
+  /** N-10: chat text and titles sealed with the OS vault (DPAPI). Changed only via chat:set-encryption. */
+  chatEncryptionEnabled: boolean;
+  /** N-10: days of chat history to keep (null = forever). Usage records keep at least 62 days. */
+  historyRetentionDays: number | null;
+  /** N-08: global hotkey that opens the compact chat bubble. */
+  globalHotkeyEnabled: boolean;
+  globalHotkey: string;
+  /** N-09: provider used by clipboard quick actions ('auto' = first connected). */
+  quickActionProvider: ProviderId | 'auto';
+  /** N-14 */
+  contextAwareness: ContextAwarenessPreferences;
+  /** N-13 */
+  reduceMotion: ReduceMotionPreference;
 }
 
 export interface ChatMessage {
@@ -404,6 +439,29 @@ export interface ChatMessage {
   tokensUsed: number;
   modelName: string | null;
   createdAt: string;
+  /** N-07: conversation this message belongs to (null only for legacy rows). */
+  conversationId?: number | null;
+}
+
+export type ConversationOrigin = 'chat' | 'quick_action' | 'bubble';
+
+/** N-07: one chat thread. Titles are decrypted in the main process before they reach a renderer. */
+export interface ConversationSummary {
+  id: number;
+  providerId: ProviderId;
+  title: string;
+  origin: ConversationOrigin;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export interface ConversationSearchHit {
+  conversationId: number;
+  providerId: ProviderId;
+  title: string;
+  snippet: string;
+  matchedAt: string;
 }
 
 export interface MascotEventPayload {
@@ -420,6 +478,90 @@ export interface ManualUsageEntryInput {
   outputTokens: number;
   costUsd?: number;
   modelName?: string;
+}
+
+/** N-16: Settings sections that menus and banners can deep-link to. */
+export type SettingsSection =
+  | 'appearance'
+  | 'notifications'
+  | 'budgets'
+  | 'privacy'
+  | 'hotkey'
+  | 'context'
+  | 'accessibility'
+  | 'updates'
+  | 'data';
+
+export interface ChatSendOptions {
+  conversationId?: number | null;
+  /** Correlates `onChatDelta` events with this request. */
+  requestId?: string;
+}
+
+export interface ChatSendResult {
+  success: boolean;
+  reply?: ChatMessage;
+  error?: string;
+  usageRecorded?: { inputTokens: number; outputTokens: number };
+  conversationId?: number;
+  streamed?: boolean;
+}
+
+/** N-06: a piece of streamed reply text. */
+export interface ChatDeltaEvent {
+  requestId: string;
+  delta: string;
+}
+
+/** N-06: the final result of a request that streamed deltas (lets the bubble finish without awaiting). */
+export interface ChatCompleteEvent {
+  requestId: string;
+  result: ChatSendResult;
+}
+
+/** N-06: drives the mascot's mouth while a reply streams in. level 0–1. */
+export interface MascotSpeechEvent {
+  active: boolean;
+  level: number;
+}
+
+/** N-08 */
+export interface HotkeyStatus {
+  accelerator: string;
+  enabled: boolean;
+  registered: boolean;
+  error: 'invalid' | 'in_use' | null;
+}
+
+/** N-14 */
+export interface ContextState {
+  hidden: boolean;
+  reason: 'dnd_manual' | 'dnd_schedule' | 'fullscreen' | 'presentation' | 'focus_assist' | null;
+  /** False off Windows or when the notification-state monitor could not run. */
+  detectionAvailable: boolean;
+}
+
+/** N-08 / N-09: what the chat bubble should show when it opens. */
+export interface BubbleOpenPayload {
+  conversationId: number | null;
+  providerId: ProviderId | null;
+  /** Set when a quick action is streaming into the bubble. */
+  quickAction: { action: QuickActionId; requestId: string; preview: string } | null;
+}
+
+export interface QuickActionResult {
+  success: boolean;
+  error?: string;
+  conversationId?: number;
+}
+
+/** N-10 */
+export interface ChatEncryptionResult {
+  success: boolean;
+  enabled: boolean;
+  converted: number;
+  unreadable: number;
+  error?: string;
 }
 
 export interface GenieIPCBridge {
@@ -452,16 +594,34 @@ export interface GenieIPCBridge {
   getChatHistory: (providerId: ProviderId) => Promise<ChatMessage[]>;
   sendChatMessage: (
     providerId: ProviderId,
-    prompt: string
-  ) => Promise<{
-    success: boolean;
-    reply?: ChatMessage;
-    error?: string;
-    usageRecorded?: { inputTokens: number; outputTokens: number };
-  }>;
+    prompt: string,
+    options?: ChatSendOptions
+  ) => Promise<ChatSendResult>;
   clearChatHistory: (providerId: ProviderId) => Promise<void>;
+  // N-07: conversations
+  listConversations: (providerId: ProviderId) => Promise<ConversationSummary[]>;
+  createConversation: (providerId: ProviderId) => Promise<ConversationSummary>;
+  getConversationMessages: (conversationId: number) => Promise<ChatMessage[]>;
+  renameConversation: (conversationId: number, title: string) => Promise<ConversationSummary | null>;
+  deleteConversation: (conversationId: number) => Promise<{ success: boolean }>;
+  searchConversations: (query: string, providerId?: ProviderId) => Promise<ConversationSearchHit[]>;
+  exportConversationMarkdown: (
+    conversationId: number
+  ) => Promise<{ success: boolean; filePath?: string; error?: string }>;
+  // N-10: encryption at rest
+  setChatEncryption: (enabled: boolean) => Promise<ChatEncryptionResult>;
+  // N-08 / N-09: hotkey, bubble and clipboard quick actions
+  getHotkeyStatus: () => Promise<HotkeyStatus>;
+  openChatBubble: () => Promise<void>;
+  getBubbleState: () => Promise<BubbleOpenPayload | null>;
+  closeChatBubble: () => Promise<void>;
+  runQuickAction: (action: QuickActionId) => Promise<QuickActionResult>;
+  // N-14
+  getContextState: () => Promise<ContextState>;
+  // N-16
+  resetMascotPosition: () => Promise<void>;
   // Window & Mascot Controls
-  openDashboard: (tab?: DashboardTab) => Promise<void>;
+  openDashboard: (tab?: DashboardTab, section?: SettingsSection) => Promise<void>;
   closeDashboard: () => Promise<void>;
   minimizeDashboard: () => Promise<void>;
   openContextMenu: () => Promise<void>;
@@ -484,4 +644,11 @@ export interface GenieIPCBridge {
   onDashboardTabChanged: (cb: (tab: DashboardTab) => void) => () => void;
   onMascotEvent: (cb: (event: MascotEventPayload) => void) => () => void;
   onUpdateStateChanged: (cb: (state: UpdateState) => void) => () => void;
+  onChatDelta: (cb: (event: ChatDeltaEvent) => void) => () => void;
+  onChatComplete: (cb: (event: ChatCompleteEvent) => void) => () => void;
+  onMascotSpeech: (cb: (event: MascotSpeechEvent) => void) => () => void;
+  onDashboardSection: (cb: (section: SettingsSection) => void) => () => void;
+  onBubbleOpen: (cb: (payload: BubbleOpenPayload) => void) => () => void;
+  onHotkeyStatus: (cb: (status: HotkeyStatus) => void) => () => void;
+  onContextStateChanged: (cb: (state: ContextState) => void) => () => void;
 }

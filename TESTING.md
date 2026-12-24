@@ -2,7 +2,7 @@
 
 ## 1. Automated Test Suite (Vitest)
 
-Run the full automated test suite (currently <!-- doc-metrics:tests -->95 tests across 9 suites<!-- /doc-metrics:tests -->):
+Run the full automated test suite (currently <!-- doc-metrics:tests -->170 tests across 14 suites<!-- /doc-metrics:tests -->):
 
 ```powershell
 npm.cmd test
@@ -35,7 +35,7 @@ The count above is generated from a real Vitest run by `npm.cmd run docs:metrics
 - [ ] Double click Genie: Floating ❤️ emoji burst & heart animation triggers without erroneously re-toggling the dashboard.
 - [ ] Drag Genie: Smoothly moves across the desktop and remembers position after restart.
 - [ ] Long press (~550ms): Radial Quick Action Menu opens smoothly around the Genie.
-- [ ] Right click Genie: 14-item Context Menu opens with all options functioning.
+- [ ] Right click Genie: the Context Menu opens with all options functioning (including Quick Chat Bubble, Do Not Disturb and Reset Genie Position).
 - [ ] Wait 30 seconds idle: Breathing/floating meditative animation starts.
 - [ ] Wait 5 minutes idle (or trigger Sleep in Settings Playground): Sleep animation (`Zzz` + closed eyes) activates; moving mouse over Genie wakes it with a smile.
 - [ ] Click Exit Application: Goodbye wave & sparkle animation plays before graceful exit.

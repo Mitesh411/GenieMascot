@@ -1,7 +1,9 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   Notification,
   powerMonitor,
@@ -14,16 +16,28 @@ import fs from 'fs';
 import path from 'path';
 import type {
   AppSettings,
+  ChatEncryptionResult,
+  ChatSendResult,
+  ContextState,
+  ConversationOrigin,
   DashboardTab,
   GenieAppearance,
   ManualUsageEntryInput,
   MascotEventPayload,
   ProviderCredentialsInput,
   ProviderId,
+  QuickActionResult,
+  SettingsSection,
   UpdateChannel,
 } from '@shared/types';
 import {
-  chatPromptSchema,
+  booleanArgSchema,
+  chatSendPayloadSchema,
+  conversationIdArgSchema,
+  conversationRenameSchema,
+  conversationSearchSchema,
+  quickActionIdSchema,
+  settingsSectionSchema,
   digestExportFormatSchema,
   exportFormatSchema,
   externalUrlSchema,
@@ -56,10 +70,42 @@ import { PollingController } from '@main/scheduler/PollingController';
 import { AutoUpdateManager } from '@main/updater/AutoUpdateManager';
 import { renderDigestHtml } from '@main/analytics/DigestExporter';
 import { buildWeeklyDigest } from '@shared/digest';
+import { translate, type MessageKey, type TranslateVars } from '@shared/i18n';
+import {
+  buildQuickActionPrompt,
+  checkClipboardText,
+  pickQuickActionProvider,
+  quickActionTitle,
+  QUICK_ACTION_MAX_CHARS,
+} from '@shared/quickActions';
+import { ChatStore } from '@main/chat/ChatStore';
+import { SpeechPulse } from '@main/chat/SpeechPulse';
+import { MigrationError, NewerSchemaError } from '@main/database/migrations';
+import { VaultUnavailableError } from '@main/security/CredentialVault';
+import { GlobalHotkeyManager } from '@main/hotkey/GlobalHotkeyManager';
+import {
+  decideGenieVisibility,
+  NotificationStateMonitor,
+} from '@main/context/ContextAwareness';
+
+const PROVIDER_LABELS: Record<ProviderId, string> = {
+  claude: 'Anthropic Claude',
+  gemini: 'Google Gemini',
+  codex: 'OpenAI Codex',
+};
+const RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const CONTEXT_RECHECK_MS = 30 * 1000;
 
 // Windows AppUserModelId for proper Windows 10/11 Toast Notifications
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.aigenie.desktopmascot');
+}
+
+// N-17: end-to-end test mode (Playwright). Development builds only: a packaged app ignores it.
+// The test gets its own throwaway profile, so it never touches the user's data or keys.
+const E2E_MODE = !app.isPackaged && process.env.GENIE_E2E === '1';
+if (E2E_MODE && process.env.GENIE_E2E_USER_DATA) {
+  app.setPath('userData', path.resolve(process.env.GENIE_E2E_USER_DATA));
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -78,6 +124,27 @@ let menuAndTray: MenuAndTrayManager;
 let autoUpdateManager: AutoUpdateManager;
 let pollingController: PollingController | null = null;
 let quitInProgress = false;
+let chatStore: ChatStore;
+let hotkeyManager: GlobalHotkeyManager | null = null;
+let notificationStateMonitor: NotificationStateMonitor | null = null;
+let contextTimer: NodeJS.Timeout | null = null;
+let retentionTimer: NodeJS.Timeout | null = null;
+let contextState: ContextState = { hidden: false, reason: null, detectionAvailable: false };
+/** N-14: while true, toasts and Genie speech bubbles are suppressed (still recorded in history). */
+let contextQuiet = false;
+let bubbleState: import('@shared/types').BubbleOpenPayload | null = null;
+let requestCounter = 0;
+
+/** N-12: main-process text follows the UI language. */
+function tr(key: MessageKey, vars?: TranslateVars): string {
+  return translate(settingsManager?.get().language ?? 'en', key, vars);
+}
+
+/** Genie speech bubbles respect "Do not disturb" / full-screen quiet. */
+function sendMascotUnlessQuiet(payload: MascotEventPayload): void {
+  if (contextQuiet) return;
+  windowManager.sendMascotEvent(payload);
+}
 
 // Crash safety: persist DB & log sanitized diagnostics on unexpected errors
 process.on('uncaughtException', (err) => {
@@ -156,12 +223,13 @@ async function performGracefulQuit(): Promise<void> {
 
   pollingController?.stop();
   autoUpdateManager?.stopPeriodicChecks();
+  stopBackgroundServices();
 
   // Play Genie goodbye animation before closing
   if (windowManager?.mascotWindow && !windowManager.mascotWindow.isDestroyed() && windowManager.mascotWindow.isVisible()) {
     windowManager.sendMascotEvent({
       animation: 'goodbye',
-      bubbleText: '✨ Farewell! Summon me anytime!',
+      bubbleText: tr('mascot.farewell'),
       bubbleDurationMs: 1400,
       sound: 'goodbye',
     });
@@ -194,7 +262,221 @@ function updateAndBroadcastSettings(partial: Partial<AppSettings>): AppSettings 
       autoUpdateManager.stopPeriodicChecks();
     }
   }
+  if (partial.globalHotkey !== undefined || partial.globalHotkeyEnabled !== undefined) {
+    hotkeyManager?.apply(updated.globalHotkeyEnabled, updated.globalHotkey);
+  }
+  if (partial.contextAwareness !== undefined) {
+    configureContextAwareness();
+  }
+  if (partial.historyRetentionDays !== undefined) {
+    applyRetention();
+  }
   return updated;
+}
+
+// ------------------------------------------------------------------ N-10 retention
+
+function applyRetention(): void {
+  try {
+    const result = chatStore.prune(settingsManager.get().historyRetentionDays);
+    const total = result.chatMessages + result.usageRecords + result.notifications + result.conversations;
+    if (total > 0) {
+      logger.info('Retention', 'Pruned history', result);
+      if (result.usageRecords > 0) windowManager.broadcastDashboard(analyticsEngine.buildDashboardSnapshot());
+    }
+  } catch (err) {
+    logger.warn('Retention', 'History pruning failed', err);
+  }
+}
+
+// ------------------------------------------------------------------ N-14 context awareness
+
+function evaluateContext(): void {
+  const prefs = settingsManager.get().contextAwareness;
+  const state = notificationStateMonitor?.current ?? 'unknown';
+  const decision = decideGenieVisibility(prefs, state, new Date());
+  contextQuiet = decision.quiet;
+  windowManager.setContextHidden(decision.hidden);
+  const next: ContextState = {
+    hidden: decision.hidden,
+    reason: decision.reason,
+    detectionAvailable: Boolean(notificationStateMonitor?.available) && state !== 'unknown',
+  };
+  if (
+    next.hidden !== contextState.hidden ||
+    next.reason !== contextState.reason ||
+    next.detectionAvailable !== contextState.detectionAvailable
+  ) {
+    contextState = next;
+    windowManager.broadcastAll('event:context-state', contextState);
+    menuAndTray?.refreshTrayMenu();
+  }
+}
+
+function configureContextAwareness(): void {
+  const prefs = settingsManager.get().contextAwareness;
+  const needsMonitor = prefs.hideInFullscreen || prefs.respectFocusAssist;
+  if (needsMonitor && !notificationStateMonitor) {
+    notificationStateMonitor = new NotificationStateMonitor({ onState: () => evaluateContext() });
+    notificationStateMonitor.start();
+  } else if (!needsMonitor && notificationStateMonitor) {
+    notificationStateMonitor.stop();
+    notificationStateMonitor = null;
+  }
+  if (!contextTimer) contextTimer = setInterval(evaluateContext, CONTEXT_RECHECK_MS);
+  evaluateContext();
+}
+
+function stopBackgroundServices(): void {
+  notificationStateMonitor?.stop();
+  notificationStateMonitor = null;
+  if (contextTimer) clearInterval(contextTimer);
+  contextTimer = null;
+  if (retentionTimer) clearInterval(retentionTimer);
+  retentionTimer = null;
+  hotkeyManager?.dispose();
+}
+
+// ------------------------------------------------------------------ N-06 streaming chat
+
+interface ChatRunOptions {
+  providerId: ProviderId;
+  prompt: string;
+  conversationId?: number | null;
+  requestId?: string;
+  origin: ConversationOrigin;
+  title?: string;
+  /** Where deltas and the completion event go (the requesting window). */
+  deliver: (channel: string, payload: unknown) => void;
+}
+
+async function runChat(opts: ChatRunOptions): Promise<ChatSendResult> {
+  sendMascotUnlessQuiet({ animation: 'thinking', bubbleText: tr('mascot.thinking'), bubbleDurationMs: 8000 });
+
+  const speech = new SpeechPulse((evt) => {
+    if (!settingsManager.get().animationsPaused) windowManager.sendToMascot('event:mascot-speech', evt);
+  });
+  const requestId = opts.requestId;
+  const onDelta = requestId
+    ? (delta: string) => {
+        opts.deliver('event:chat-delta', { requestId, delta });
+        speech.push(delta);
+      }
+    : undefined;
+
+  let res;
+  try {
+    res = await providerManager.sendQuickChat(opts.providerId, opts.prompt, {
+      conversationId: opts.conversationId,
+      onDelta,
+      origin: opts.origin,
+      title: opts.title,
+    });
+  } finally {
+    speech.end();
+  }
+
+  if (res.snapshot) windowManager.broadcastDashboard(res.snapshot);
+  if (res.success) {
+    sendMascotUnlessQuiet({
+      animation: 'magic_wand',
+      bubbleText: tr('mascot.answerReady'),
+      bubbleDurationMs: 2600,
+      sound: 'chime',
+    });
+  } else {
+    sendMascotUnlessQuiet({
+      animation: 'notify',
+      bubbleText: tr('mascot.error', { message: res.error ?? 'Could not complete request.' }),
+      bubbleDurationMs: 4200,
+      sound: 'notify',
+    });
+  }
+
+  const result: ChatSendResult = {
+    success: res.success,
+    reply: res.reply,
+    error: res.error,
+    usageRecorded: res.usageRecorded,
+    conversationId: res.conversationId,
+    streamed: res.streamed,
+  };
+  if (requestId) opts.deliver('event:chat-complete', { requestId, result });
+  return result;
+}
+
+function connectedProviders(): ProviderId[] {
+  const configs = providerManager.getAllConfigs();
+  return (Object.keys(configs) as ProviderId[]).filter(
+    (id) => configs[id].hasApiKey && configs[id].status !== 'disconnected'
+  );
+}
+
+function openChatBubble(): void {
+  bubbleState = { conversationId: null, providerId: null, quickAction: null };
+  windowManager.showBubble(bubbleState);
+}
+
+function toggleChatBubble(): void {
+  if (windowManager.isBubbleVisible()) {
+    windowManager.hideBubble();
+  } else {
+    openChatBubble();
+  }
+}
+
+async function runQuickAction(rawAction: unknown): Promise<QuickActionResult> {
+  const action = quickActionIdSchema.parse(rawAction);
+  // Read the clipboard only now, after the user's explicit click.
+  const check = checkClipboardText(await Promise.resolve(clipboard.readText()));
+  if (!check.ok) {
+    const error =
+      check.reason === 'empty'
+        ? tr('quickAction.clipboardEmpty')
+        : tr('quickAction.clipboardTooLong', { length: check.length, max: QUICK_ACTION_MAX_CHARS });
+    sendMascotUnlessQuiet({ animation: 'notify', bubbleText: `⚡ ${error}`, bubbleDurationMs: 4200, sound: 'notify' });
+    return { success: false, error };
+  }
+  const settings = settingsManager.get();
+  const providerId = pickQuickActionProvider(settings.quickActionProvider, connectedProviders());
+  if (!providerId) {
+    const error = tr('quickAction.noProvider');
+    sendMascotUnlessQuiet({ animation: 'notify', bubbleText: `⚡ ${error}`, bubbleDurationMs: 4200, sound: 'notify' });
+    return { success: false, error };
+  }
+
+  const title = quickActionTitle(action, check.text);
+  const conversation = chatStore.createConversation(providerId, title, 'quick_action');
+  const requestId = `qa-${Date.now().toString(36)}-${(++requestCounter).toString(36)}`;
+  bubbleState = {
+    conversationId: conversation.id,
+    providerId,
+    quickAction: { action, requestId, preview: check.text.slice(0, 160) },
+  };
+  const bubble = windowManager.showBubble(bubbleState);
+  if (bubble.webContents.isLoading()) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 4000);
+      bubble.webContents.once('did-finish-load', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  const result = await runChat({
+    providerId,
+    prompt: buildQuickActionPrompt(action, check.text, settings.language),
+    conversationId: conversation.id,
+    requestId,
+    origin: 'quick_action',
+    title,
+    deliver: (channel, payload) => windowManager.sendToBubble(channel, payload),
+  });
+  if (bubbleState?.quickAction?.requestId === requestId) {
+    bubbleState = { ...bubbleState, quickAction: null };
+  }
+  return { success: result.success, error: result.error, conversationId: conversation.id };
 }
 
 /**
@@ -252,9 +534,12 @@ function secureOn(
 function registerIpcHandlers(): void {
   // Settings
   secureHandle('settings:get', () => settingsManager.get());
-  secureHandle('settings:update', (_e, rawPartial: unknown) =>
-    updateAndBroadcastSettings(partialAppSettingsSchema.parse(rawPartial) as Partial<AppSettings>)
-  );
+  secureHandle('settings:update', (_e, rawPartial: unknown) => {
+    const parsed = partialAppSettingsSchema.parse(rawPartial) as Partial<AppSettings>;
+    // N-10: encryption must go through chat:set-encryption, which converts existing rows.
+    delete parsed.chatEncryptionEnabled;
+    return updateAndBroadcastSettings(parsed);
+  });
 
   // Providers
   secureHandle('providers:get-configs', () => providerManager.getAllConfigs());
@@ -414,61 +699,112 @@ function registerIpcHandlers(): void {
     windowManager.broadcastDashboard(analyticsEngine.buildDashboardSnapshot());
   });
 
-  // Quick AI Chat
+  // Quick AI Chat (N-06 streaming, N-07 conversations)
   secureHandle('chat:history', (_e, rawId: unknown) => {
     const id = providerIdSchema.parse(rawId);
-    return db.getChatMessages(id);
+    const latest = chatStore.listConversations(id)[0];
+    return latest ? chatStore.getMessages(latest.id) : [];
   });
 
-  secureHandle(
-    'chat:send',
-    async (_e, rawPayload: unknown) => {
-      const payload = chatPromptSchema.parse(rawPayload);
-      windowManager.sendMascotEvent({
-        animation: 'thinking',
-        bubbleText: '🔮 Consulting the AI realms...',
-        bubbleDurationMs: 8000,
-      });
-
-      const res = await providerManager.sendQuickChat(payload.providerId, payload.prompt);
-      if (res.snapshot) {
-        windowManager.broadcastDashboard(res.snapshot);
-      }
-
-      if (res.success) {
-        windowManager.sendMascotEvent({
-          animation: 'magic_wand',
-          bubbleText: '✨ Answer conjured!',
-          bubbleDurationMs: 2600,
-          sound: 'chime',
-        });
-      } else {
-        windowManager.sendMascotEvent({
-          animation: 'notify',
-          bubbleText: `⚡ ${res.error ?? 'Could not complete request.'}`,
-          bubbleDurationMs: 4200,
-          sound: 'notify',
-        });
-      }
-
-      return {
-        success: res.success,
-        reply: res.reply,
-        error: res.error,
-        usageRecorded: res.usageRecorded,
-      };
-    }
-  );
+  secureHandle('chat:send', async (event, rawPayload: unknown) => {
+    const payload = chatSendPayloadSchema.parse(rawPayload);
+    const sender = event.sender;
+    return runChat({
+      providerId: payload.providerId,
+      prompt: payload.prompt,
+      conversationId: payload.conversationId ?? null,
+      requestId: payload.requestId,
+      origin: sender === windowManager.bubbleWindow?.webContents ? 'bubble' : 'chat',
+      deliver: (channel, data) => {
+        if (!sender.isDestroyed()) sender.send(channel, data);
+      },
+    });
+  });
 
   secureHandle('chat:clear', (_e, rawId: unknown) => {
     const id = providerIdSchema.parse(rawId);
     db.clearChatMessages(id);
   });
 
+  secureHandle('chat:list-conversations', (_e, rawId: unknown) =>
+    chatStore.listConversations(providerIdSchema.parse(rawId))
+  );
+  secureHandle('chat:create-conversation', (_e, rawId: unknown) =>
+    chatStore.createConversation(providerIdSchema.parse(rawId))
+  );
+  secureHandle('chat:messages', (_e, rawConv: unknown) =>
+    chatStore.getMessages(conversationIdArgSchema.parse(rawConv), 200)
+  );
+  secureHandle('chat:rename', (_e, rawPayload: unknown) => {
+    const { conversationId, title } = conversationRenameSchema.parse(rawPayload);
+    return chatStore.renameConversation(conversationId, title);
+  });
+  secureHandle('chat:delete', (_e, rawConv: unknown) => ({
+    success: chatStore.deleteConversation(conversationIdArgSchema.parse(rawConv)),
+  }));
+  secureHandle('chat:search', (_e, rawPayload: unknown) => {
+    const { query, providerId } = conversationSearchSchema.parse(rawPayload);
+    return chatStore.search(query, providerId);
+  });
+  secureHandle('chat:export-markdown', async (_e, rawConv: unknown) => {
+    const conversationId = conversationIdArgSchema.parse(rawConv);
+    const conv = chatStore.getConversation(conversationId);
+    if (!conv) return { success: false, error: 'Conversation not found.' };
+    const markdown = chatStore.exportMarkdown(conversationId, PROVIDER_LABELS[conv.providerId]);
+    if (markdown === null) return { success: false, error: 'Conversation not found.' };
+    const safeName = conv.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'conversation';
+    const parent = windowManager.dashboardWindow ?? windowManager.bubbleWindow ?? undefined;
+    const options = {
+      title: 'Export conversation',
+      defaultPath: `${safeName}.md`,
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    };
+    const result = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return { success: false };
+    fs.writeFileSync(result.filePath, markdown, 'utf8');
+    return { success: true, filePath: result.filePath };
+  });
+
+  // N-10: encryption at rest
+  secureHandle('chat:set-encryption', (_e, rawEnabled: unknown): ChatEncryptionResult => {
+    const enabled = booleanArgSchema.parse(rawEnabled);
+    try {
+      const { converted, unreadable } = chatStore.setEncryption(enabled);
+      updateAndBroadcastSettings({ chatEncryptionEnabled: enabled });
+      logger.info('Privacy', `Chat encryption ${enabled ? 'enabled' : 'disabled'}`, { converted, unreadable });
+      return { success: true, enabled, converted, unreadable };
+    } catch (err) {
+      const error =
+        err instanceof VaultUnavailableError
+          ? 'Windows data protection (DPAPI) is unavailable, so chats cannot be encrypted on this device.'
+          : 'Could not change chat encryption.';
+      logger.warn('Privacy', 'Chat encryption change failed', err);
+      return { success: false, enabled: settingsManager.get().chatEncryptionEnabled, converted: 0, unreadable: 0, error };
+    }
+  });
+
+  // N-08 / N-09: hotkey, bubble and clipboard quick actions
+  secureHandle('hotkey:get-status', () => hotkeyManager?.getStatus() ?? null);
+  secureHandle('bubble:open', () => openChatBubble());
+  secureHandle('bubble:close', () => windowManager.hideBubble());
+  secureHandle('bubble:get-state', () => bubbleState);
+  secureHandle('quick-action:run', (_e, rawAction: unknown) => runQuickAction(rawAction));
+
+  // N-14 / N-16
+  secureHandle('context:get-state', () => contextState);
+  secureHandle('mascot:reset-position', () => {
+    updateAndBroadcastSettings({ geniePosition: windowManager.computeDefaultMascotPosition() });
+    sendMascotUnlessQuiet({ animation: 'wave', bubbleText: tr('mascot.positionReset'), bubbleDurationMs: 2400 });
+  });
+
   // Window & Mascot Controls
-  secureHandle('window:open-dashboard', (_e, rawTab: unknown) => {
+  secureHandle('window:open-dashboard', (_e, rawTab: unknown, rawSection: unknown) => {
     const tab = optionalDashboardTabSchema.parse(rawTab ?? undefined) as DashboardTab | undefined;
-    windowManager.createOrShowDashboard(tab);
+    const section =
+      rawSection === undefined || rawSection === null
+        ? undefined
+        : (settingsSectionSchema.parse(rawSection) as SettingsSection);
+    windowManager.createOrShowDashboard(tab, section);
   });
 
   secureHandle('window:close-dashboard', () => {
@@ -489,6 +825,7 @@ function registerIpcHandlers(): void {
     const ignore = parsed.data;
     if (windowManager.mascotWindow && !windowManager.mascotWindow.isDestroyed()) {
       windowManager.mascotWindow.setIgnoreMouseEvents(ignore, { forward: true });
+      windowManager.mascotIgnoringMouse = ignore;
     }
   });
 
@@ -588,7 +925,23 @@ async function bootstrap(): Promise<void> {
   }
 
   db = new DatabaseService();
-  await db.init(path.join(userDataDir, 'genie-data.sqlite'));
+  try {
+    await db.init(path.join(userDataDir, 'genie-data.sqlite'));
+  } catch (err) {
+    // N-11: never quarantine or overwrite a database we failed to migrate; tell the user and stop.
+    if (err instanceof NewerSchemaError || err instanceof MigrationError) {
+      logger.error('Database', 'Schema migration failed', err);
+      const detail =
+        err instanceof NewerSchemaError
+          ? 'This data file was created by a newer version of AI Genie Mascot. Install the latest version to open it.'
+          : `Updating the local database failed (${err.message}). Your data was left unchanged and a backup sits next to it.`;
+      dialog.showErrorBox('AI Genie Mascot cannot start', detail);
+      quitInProgress = true;
+      app.exit(1);
+      return;
+    }
+    throw err;
+  }
 
   vault = new CredentialVault();
   settingsManager = new SettingsManager(db);
@@ -601,6 +954,7 @@ async function bootstrap(): Promise<void> {
 
   notificationManager = new NotificationManager(db, settingsManager, {
     showNativeToast: (title, body) => {
+      if (contextQuiet) return; // N-14: recorded in history, not shown
       if (Notification.isSupported()) {
         const toast = new Notification({
           title,
@@ -612,24 +966,35 @@ async function bootstrap(): Promise<void> {
       }
     },
     notifyMascot: (event) => {
-      windowManager.sendMascotEvent(event);
+      sendMascotUnlessQuiet(event);
     },
   });
 
+  chatStore = new ChatStore(db, vault, () => settingsManager.get().chatEncryptionEnabled);
   providerManager = new ProviderManager(
     db,
     vault,
     analyticsEngine,
-    notificationManager
+    notificationManager,
+    undefined,
+    chatStore
   );
 
   menuAndTray = new MenuAndTrayManager(settingsManager, windowManager, {
-    onOpenDashboard: (tab) => windowManager.createOrShowDashboard(tab),
+    onOpenDashboard: (tab, section) => windowManager.createOrShowDashboard(tab, section),
+    onOpenChatBubble: () => openChatBubble(),
+    onToggleDoNotDisturb: (enabled) => {
+      const current = settingsManager.get().contextAwareness;
+      updateAndBroadcastSettings({ contextAwareness: { ...current, dndManual: enabled } });
+    },
+    onResetPosition: () => {
+      updateAndBroadcastSettings({ geniePosition: windowManager.computeDefaultMascotPosition() });
+    },
     onChangeAppearance: (appearance: GenieAppearance) => {
       updateAndBroadcastSettings({ genieAppearance: appearance });
-      windowManager.sendMascotEvent({
+      sendMascotUnlessQuiet({
         animation: 'magic_wand',
-        bubbleText: '✨ New magical aura activated!',
+        bubbleText: tr('mascot.newAura'),
         bubbleDurationMs: 2600,
         sound: 'chime',
       });
@@ -672,8 +1037,21 @@ async function bootstrap(): Promise<void> {
     if (alreadyConfigured) settingsManager.update({ onboardingCompleted: true });
   }
 
+  // N-14 before the mascot shows, so it starts hidden when DND is on.
+  configureContextAwareness();
   windowManager.createMascotWindow();
   menuAndTray.createTray();
+
+  // N-08: global hotkey toggles the compact chat bubble.
+  hotkeyManager = new GlobalHotkeyManager(globalShortcut, () => toggleChatBubble(), (status) =>
+    windowManager.broadcastAll('event:hotkey-status', status)
+  );
+  const s0 = settingsManager.get();
+  hotkeyManager.apply(s0.globalHotkeyEnabled, s0.globalHotkey);
+
+  // N-10: retention at startup, then every 6 hours.
+  applyRetention();
+  retentionTimer = setInterval(applyRetention, RETENTION_INTERVAL_MS);
 
   // R-12: first run — open the Dashboard so the onboarding wizard greets the user.
   if (!settingsManager.get().onboardingCompleted) {
@@ -685,14 +1063,16 @@ async function bootstrap(): Promise<void> {
   // If this is the first launch after upgrading, let the Genie present "What's new"
   if (autoUpdateManager.getState().whatsNewPending) {
     setTimeout(() => {
-      windowManager.sendMascotEvent({
+      sendMascotUnlessQuiet({
         animation: 'celebrate',
-        bubbleText: `✨ Welcome to v${app.getVersion()}! Open Dashboard to see what's new!`,
+        bubbleText: tr('mascot.whatsNew', { version: app.getVersion() }),
         bubbleDurationMs: 6000,
         sound: 'celebrate',
       });
     }, 2200);
   }
+
+  if (E2E_MODE) exposeE2EHooks();
 
   // Sync connected providers & check for signed updates shortly after startup
   setTimeout(async () => {
@@ -706,6 +1086,28 @@ async function bootstrap(): Promise<void> {
       void autoUpdateManager.checkForUpdates();
     }
   }, 3000);
+}
+
+/**
+ * N-17: read-only probes for the Playwright smoke test (tests/e2e). Only installed in E2E_MODE,
+ * which a packaged build never enters. The vault probe encrypts a throwaway string, never a key.
+ */
+function exposeE2EHooks(): void {
+  (globalThis as Record<string, unknown>).__genieE2E = {
+    trayMenuLabels: () => menuAndTray.getTrayMenuLabels(),
+    mascotIgnoringMouse: () => windowManager.mascotIgnoringMouse,
+    vaultRoundTrip: (probe: string) => {
+      const status = vault.getStatus();
+      if (!status.available) return { available: false, mechanism: status.mechanism };
+      const sealed = vault.encrypt(probe);
+      return {
+        available: true,
+        mechanism: status.mechanism,
+        sealedDiffers: sealed !== probe && !sealed.includes(probe),
+        roundTrip: vault.decrypt(sealed) === probe,
+      };
+    },
+  };
 }
 
 app.on('second-instance', () => {
@@ -726,6 +1128,7 @@ app.on('before-quit', (event) => {
 });
 
 app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
   // Final safety net: synchronously flush any debounced SQLite writes.
   try {
     db?.persist();

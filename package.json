@@ -16,6 +16,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-vitest.mjs run",
     "test:watch": "node scripts/run-vitest.mjs",
+    "test:e2e": "playwright test",
+    "i18n:check": "node scripts/run-vitest.mjs run tests/i18n.test.ts",
     "package:win": "npm run build && electron-builder --win --x64 --config electron-builder.config.cjs",
     "package:win:signed": "npm run build && node scripts/run-signed-package.mjs",
     "package:dir": "npm run build && electron-builder --win --x64 --dir --config electron-builder.config.cjs",
@@ -34,6 +36,11 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
@@ -43,6 +50,7 @@
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.2",

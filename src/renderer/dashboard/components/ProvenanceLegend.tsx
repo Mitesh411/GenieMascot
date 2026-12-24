@@ -1,7 +1,10 @@
-import React, { createContext, useContext } from 'react';
+import React, { createContext, useContext, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { Ban, Calculator, HelpCircle, ShieldCheck, X } from 'lucide-react';
 import type { DataProvenance } from '@shared/types';
+import type { MessageKey } from '@shared/i18n';
+import { useI18n } from '@renderer/shared/i18n';
+import { useDialogFocus } from '@renderer/shared/accessibility';
 
 /**
  * R-13: data honesty legend. Explains what each provenance badge means and why some numbers
@@ -11,37 +14,20 @@ import type { DataProvenance } from '@shared/types';
 
 export const PROVENANCE_EXPLAINERS: Record<
   DataProvenance,
-  { title: string; short: string; body: string[]; icon: React.ComponentType<{ className?: string }>; tone: string }
+  { bodyKeys: MessageKey[]; icon: React.ComponentType<{ className?: string }>; tone: string }
 > = {
   verified_provider: {
-    title: 'Verified Provider API',
-    short: 'Numbers reported by the provider itself.',
-    body: [
-      "These figures come straight from the provider's official usage API or from the rate-limit headers it sends back with each request.",
-      'They cover your whole account or organization, not only what you did in AI Genie.',
-    ],
+    bodyKeys: ['provenance.verified_provider.body1', 'provenance.verified_provider.body2'],
     icon: ShieldCheck,
     tone: 'text-emerald-400',
   },
   local_estimated: {
-    title: 'Local Tracked / Estimated',
-    short: 'Counted on this PC, or calculated by AI Genie.',
-    body: [
-      'AI Genie counted this itself: Quick Chat messages, usage you logged by hand, or a comparison with a budget you set.',
-      'Costs, forecasts and budget percentages are always estimates from our pricing table, not your provider bill.',
-      'Usage from other apps or devices using the same key is not included.',
-    ],
+    bodyKeys: ['provenance.local_estimated.body1', 'provenance.local_estimated.body2', 'provenance.local_estimated.body3'],
     icon: Calculator,
     tone: 'text-amber-400',
   },
   unavailable: {
-    title: 'Unavailable from Provider',
-    short: "The provider doesn't share this number for your type of key.",
-    body: [
-      'Some providers only report account-wide usage to admin or organization keys. A standard API key can confirm the connection but cannot read your usage history.',
-      'AI Genie never guesses or scrapes these numbers. To see verified usage, add an admin key (Claude, OpenAI) or connect Google Cloud Monitoring (Gemini) in AI Connections.',
-      'Until then, Quick Chat usage on this PC is still tracked and shown as an estimate.',
-    ],
+    bodyKeys: ['provenance.unavailable.body1', 'provenance.unavailable.body2', 'provenance.unavailable.body3'],
     icon: Ban,
     tone: 'text-slate-400',
   },
@@ -61,14 +47,16 @@ export const WhyLink: React.FC<{ provenance?: DataProvenance; className?: string
   className = '',
 }) => {
   const explain = useProvenanceExplainer();
+  const { t } = useI18n();
   if (!explain) return null;
   return (
     <button
       type="button"
+      aria-label={t('provenance.whyLabel')}
       onClick={() => explain(provenance)}
       className={`inline-flex items-center gap-0.5 text-[11px] font-medium text-cyan-400 hover:text-cyan-300 underline-offset-2 hover:underline ${className}`}
     >
-      <HelpCircle className="w-3 h-3" /> Why?
+      <HelpCircle aria-hidden="true" className="w-3 h-3" /> {t('provenance.why')}
     </button>
   );
 };
@@ -77,15 +65,21 @@ export const ProvenanceLegendModal: React.FC<{
   focus: DataProvenance | null;
   isDark: boolean;
   onClose: () => void;
-}> = ({ focus, isDark, onClose }) => (
+}> = ({ focus, isDark, onClose }) => {
+  const { t } = useI18n();
+  const ref = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(ref, onClose);
+  return (
   <div
     className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4"
-    role="dialog"
-    aria-modal="true"
-    aria-label="What the data labels mean"
     onClick={onClose}
   >
     <motion.div
+      ref={ref}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="provenance-legend-title"
+      tabIndex={-1}
       initial={{ opacity: 0, scale: 0.95, y: 10 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.97 }}
@@ -97,15 +91,13 @@ export const ProvenanceLegendModal: React.FC<{
     >
       <div className="flex items-start justify-between px-6 pt-5 pb-3">
         <div>
-          <h2 className="text-base font-bold">Where do these numbers come from?</h2>
-          <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            Every figure in AI Genie carries one of these labels, so you always know how much to trust it.
-          </p>
+          <h2 id="provenance-legend-title" className="text-base font-bold">{t('provenance.legendTitle')}</h2>
+          <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{t('provenance.legendBody')}</p>
         </div>
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close"
+          aria-label={t('common.close')}
           className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-800/40 hover:text-slate-100"
         >
           <X className="w-4 h-4" />
@@ -128,11 +120,11 @@ export const ProvenanceLegendModal: React.FC<{
               }`}
             >
               <div className={`flex items-center gap-2 text-sm font-semibold ${info.tone}`}>
-                <Icon className="w-4 h-4" /> {info.title}
+                <Icon aria-hidden="true" className="w-4 h-4" /> {t(`provenance.${p}.title` as MessageKey)}
               </div>
               <ul className={`mt-1.5 space-y-1 text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                {info.body.map((line, i) => (
-                  <li key={i}>{line}</li>
+                {info.bodyKeys.map((key) => (
+                  <li key={key}>{t(key)}</li>
                 ))}
               </ul>
             </div>
@@ -141,7 +133,8 @@ export const ProvenanceLegendModal: React.FC<{
       </div>
     </motion.div>
   </div>
-);
+  );
+};
 
 /** First-time explainer: shown for badge types the user hasn't seen explained yet. */
 export const FirstTimeProvenanceCallout: React.FC<{
@@ -150,6 +143,7 @@ export const FirstTimeProvenanceCallout: React.FC<{
   onDismiss: (seen: DataProvenance[]) => void;
   onOpenLegend: () => void;
 }> = ({ unseen, isDark, onDismiss, onOpenLegend }) => {
+  const { t } = useI18n();
   if (unseen.length === 0) return null;
   return (
     <div
@@ -158,16 +152,16 @@ export const FirstTimeProvenanceCallout: React.FC<{
         isDark ? 'border-indigo-500/40 bg-indigo-950/35 text-indigo-100' : 'border-indigo-200 bg-indigo-50 text-indigo-900'
       }`}
     >
-      <div className="font-semibold mb-1.5">New here? What these labels mean:</div>
+      <div className="font-semibold mb-1.5">{t('provenance.newHere')}</div>
       <ul className="space-y-1">
         {unseen.map((p) => {
           const info = PROVENANCE_EXPLAINERS[p];
           const Icon = info.icon;
           return (
             <li key={p} className="flex items-start gap-2">
-              <Icon className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${info.tone}`} />
+              <Icon aria-hidden="true" className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${info.tone}`} />
               <span>
-                <strong>{info.title}:</strong> {info.short}
+                <strong>{t(`provenance.${p}.title` as MessageKey)}:</strong> {t(`provenance.${p}.short` as MessageKey)}
               </span>
             </li>
           );
@@ -179,10 +173,10 @@ export const FirstTimeProvenanceCallout: React.FC<{
           onClick={() => onDismiss(unseen)}
           className="px-3 py-1 rounded-lg bg-indigo-500 text-white font-semibold hover:bg-indigo-400"
         >
-          Got it
+          {t('provenance.gotIt')}
         </button>
         <button type="button" onClick={onOpenLegend} className="font-medium text-cyan-400 hover:text-cyan-300">
-          Learn more
+          {t('provenance.learnMore')}
         </button>
       </div>
     </div>

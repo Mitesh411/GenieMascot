@@ -1,5 +1,6 @@
 import type {
   ChatMessage,
+  ConversationOrigin,
   DashboardSnapshot,
   ManualUsageEntryInput,
   ProviderConnectionConfig,
@@ -17,6 +18,27 @@ import { logger } from '@main/security/Logger';
 import type { AnalyticsEngine } from '@main/analytics/AnalyticsEngine';
 import type { NotificationManager } from '@main/notifications/NotificationManager';
 import type { DecryptedProviderAuth, ProviderAdapter } from './BaseProvider';
+import { ChatStore } from '@main/chat/ChatStore';
+
+export interface QuickChatOptions {
+  /** N-07: conversation to continue; a new one is created when missing or invalid. */
+  conversationId?: number | null;
+  /** N-06: receives streamed reply text as it arrives. */
+  onDelta?: (text: string) => void;
+  origin?: ConversationOrigin;
+  /** Title for a newly created conversation (defaults to the first prompt). */
+  title?: string;
+}
+
+export interface QuickChatResult {
+  success: boolean;
+  reply?: ChatMessage;
+  error?: string;
+  usageRecorded?: { inputTokens: number; outputTokens: number };
+  snapshot?: DashboardSnapshot;
+  conversationId?: number;
+  streamed?: boolean;
+}
 import {
   DEFAULT_MODELS,
   type ModelCatalog,
@@ -33,14 +55,17 @@ export class ProviderManager {
   private adapters: Record<ProviderId, ProviderAdapter>;
   private syncInFlight = new Set<ProviderId>();
   private lastCacheAt = new Map<ProviderId, number>();
+  public readonly chat: ChatStore;
 
   constructor(
     private db: DatabaseService,
     private vault: CredentialVault,
     private analytics: AnalyticsEngine,
     private notifications: NotificationManager,
-    customAdapters?: Partial<Record<ProviderId, ProviderAdapter>>
+    customAdapters?: Partial<Record<ProviderId, ProviderAdapter>>,
+    chatStore?: ChatStore
   ) {
+    this.chat = chatStore ?? new ChatStore(db, vault);
     this.adapters = {
       claude: customAdapters?.claude ?? new ClaudeProvider(),
       gemini: customAdapters?.gemini ?? new GeminiProvider(),
@@ -391,14 +416,9 @@ export class ProviderManager {
 
   public async sendQuickChat(
     providerId: ProviderId,
-    rawPrompt: string
-  ): Promise<{
-    success: boolean;
-    reply?: ChatMessage;
-    error?: string;
-    usageRecorded?: { inputTokens: number; outputTokens: number };
-    snapshot?: DashboardSnapshot;
-  }> {
+    rawPrompt: string,
+    options: QuickChatOptions = {}
+  ): Promise<QuickChatResult> {
     const parsed = chatPromptSchema.parse({ providerId, prompt: rawPrompt });
 
     // N-03: monthly cap. Only this app's Quick Chat can be paused; the provider account is not capped.
@@ -408,23 +428,34 @@ export class ProviderManager {
     const row = this.db.getProviderRow(parsed.providerId);
     const auth = this.getDecryptedAuth(row);
 
-    const history = this.db.getChatMessages(parsed.providerId, 16);
-    const nowIso = new Date().toISOString();
-    this.db.insertChatMessage({
+    // N-07: history and context come from one conversation, not the whole provider.
+    const conversation = this.chat.resolveConversation(
+      parsed.providerId,
+      options.conversationId,
+      options.origin ?? 'chat',
+      options.title
+    );
+    const history = this.chat.getMessages(conversation.id, 16);
+    this.chat.appendMessage(conversation.id, {
       providerId: parsed.providerId,
       role: 'user',
       content: parsed.prompt,
       tokensUsed: 0,
       modelName: row.model,
-      createdAt: nowIso,
+      createdAt: new Date().toISOString(),
     });
+    if (history.length === 0) this.chat.autoTitle(conversation.id, parsed.prompt);
 
     const contextMessages = [
       ...history.slice(-10).map((m) => ({ role: m.role, content: m.content })),
       { role: 'user' as const, content: parsed.prompt },
     ];
 
-    const result = await this.adapters[parsed.providerId].sendChat(auth, contextMessages);
+    const result = await this.adapters[parsed.providerId].sendChat(
+      auth,
+      contextMessages,
+      options.onDelta ? { onDelta: options.onDelta } : undefined
+    );
     if (!result.ok) {
       if (result.authExpired) {
         // BUG-04: mark the provider expired, then immediately rebuild the dashboard and run the
@@ -439,12 +470,17 @@ export class ProviderManager {
         const snapshot = this.evaluateAndAttachNotifications(
           this.analytics.buildDashboardSnapshot()
         );
-        return { success: false, error: result.error ?? 'Authentication expired.', snapshot };
+        return {
+          success: false,
+          error: result.error ?? 'Authentication expired.',
+          snapshot,
+          conversationId: conversation.id,
+        };
       }
-      return { success: false, error: result.error ?? 'Chat request failed.' };
+      return { success: false, error: result.error ?? 'Chat request failed.', conversationId: conversation.id };
     }
 
-    const assistantMsg = this.db.insertChatMessage({
+    const assistantMsg = this.chat.appendMessage(conversation.id, {
       providerId: parsed.providerId,
       role: 'assistant',
       content: result.replyText ?? '',
@@ -465,7 +501,7 @@ export class ProviderManager {
       provenance: 'local_estimated',
       source: 'quick_chat',
       modelName: result.modelName ?? row.model,
-      metadataJson: JSON.stringify({ fromQuickChat: true }),
+      metadataJson: JSON.stringify({ fromQuickChat: true, origin: options.origin ?? 'chat', streamed: Boolean(result.streamed) }),
     });
 
     // Save verified rate-limit headers if returned by provider
@@ -485,6 +521,8 @@ export class ProviderManager {
         outputTokens: result.outputTokens,
       },
       snapshot,
+      conversationId: conversation.id,
+      streamed: Boolean(result.streamed),
     };
   }
 }

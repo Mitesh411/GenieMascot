@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   BellRing,
@@ -13,30 +13,26 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { AppSettings, ProviderId } from '@shared/types';
+import type { MessageKey } from '@shared/i18n';
+import { useI18n } from '@renderer/shared/i18n';
+import { useDialogFocus } from '@renderer/shared/accessibility';
 
 /**
  * R-12: first-run onboarding. Meet the Genie → connect one provider → test it →
  * pick daily alert thresholds → learn the gestures. Skip or Finish both mark onboarding done.
  */
 
-const PROVIDERS: Array<{ id: ProviderId; name: string; keyHint: string; keyUrl: string }> = [
-  { id: 'claude', name: 'Anthropic Claude', keyHint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys' },
-  { id: 'gemini', name: 'Google Gemini', keyHint: 'AIza…', keyUrl: 'https://aistudio.google.com/app/apikey' },
-  { id: 'codex', name: 'OpenAI Codex', keyHint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys' },
+const PROVIDERS: Array<{ id: ProviderId; keyHint: string; keyUrl: string }> = [
+  { id: 'claude', keyHint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys' },
+  { id: 'gemini', keyHint: 'AIza…', keyUrl: 'https://aistudio.google.com/app/apikey' },
+  { id: 'codex', keyHint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys' },
 ];
 
 const THRESHOLD_OPTIONS = [50, 75, 90, 100];
 
-const GESTURES: Array<{ gesture: string; effect: string }> = [
-  { gesture: 'Click', effect: 'Genie waves and opens this dashboard' },
-  { gesture: 'Double-click', effect: 'A burst of hearts (just for fun)' },
-  { gesture: 'Right-click', effect: 'Opens the full menu (sync, sleep, settings, quit)' },
-  { gesture: 'Drag', effect: 'Moves the Genie anywhere; it remembers the spot' },
-  { gesture: 'Long-press', effect: 'Opens the quick action ring' },
-  { gesture: 'Hover', effect: 'The Genie looks at your cursor' },
-];
+const GESTURES = ['click', 'doubleClick', 'rightClick', 'drag', 'longPress', 'hover', 'hotkey', 'keyboard'] as const;
 
-const STEPS = ['Meet the Genie', 'Connect', 'Test', 'Alerts', 'Gestures'] as const;
+const STEPS = ['meet', 'connect', 'test', 'alerts', 'gestures'] as const;
 
 export const OnboardingWizard: React.FC<{
   settings: AppSettings;
@@ -46,6 +42,8 @@ export const OnboardingWizard: React.FC<{
   onProviderSaved: () => Promise<void>;
   onDone: () => void;
 }> = ({ settings, isDark, vaultAvailable, onUpdateSettings, onProviderSaved, onDone }) => {
+  const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const [step, setStep] = useState(0);
   const [providerId, setProviderId] = useState<ProviderId>('claude');
   const [apiKey, setApiKey] = useState('');
@@ -61,19 +59,21 @@ export const OnboardingWizard: React.FC<{
     ? 'bg-slate-950/70 border-slate-700 text-slate-100'
     : 'bg-white border-slate-300 text-slate-900';
 
-  useEffect(() => {
-    void window.genieAPI.triggerMascotAnimation({
-      animation: 'wave',
-      bubbleText: "Hi! I'm your AI Genie. Let's set things up!",
-      bubbleDurationMs: 5000,
-      sound: 'chime',
-    });
-  }, []);
-
   const finish = async () => {
     await onUpdateSettings({ onboardingCompleted: true });
     onDone();
   };
+  useDialogFocus(dialogRef, () => void finish());
+
+  useEffect(() => {
+    void window.genieAPI.triggerMascotAnimation({
+      animation: 'wave',
+      bubbleText: t('onboarding.bubble.hello'),
+      bubbleDurationMs: 5000,
+      sound: 'chime',
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSave = async () => {
     setSaving(true);
@@ -92,7 +92,7 @@ export const OnboardingWizard: React.FC<{
         await onProviderSaved();
       }
     } catch (err) {
-      setSaveResult({ ok: false, message: err instanceof Error ? err.message : 'Could not save the key.' });
+      setSaveResult({ ok: false, message: err instanceof Error ? err.message : t('onboarding.saveFailed') });
     } finally {
       setSaving(false);
     }
@@ -109,13 +109,13 @@ export const OnboardingWizard: React.FC<{
       if (res.success) {
         void window.genieAPI.triggerMascotAnimation({
           animation: 'celebrate',
-          bubbleText: 'Connected! I can see your provider now.',
+          bubbleText: t('onboarding.bubble.connected'),
           bubbleDurationMs: 4000,
           sound: 'celebrate',
         });
       }
     } catch (err) {
-      setTestResult({ ok: false, message: err instanceof Error ? err.message : 'Connection test failed.' });
+      setTestResult({ ok: false, message: err instanceof Error ? err.message : t('onboarding.testFailed') });
     } finally {
       setTesting(false);
     }
@@ -128,40 +128,38 @@ export const OnboardingWizard: React.FC<{
     setStep(4);
   };
 
-  const providerName = PROVIDERS.find((p) => p.id === (savedProvider ?? providerId))?.name ?? '';
+  const providerName = t(`provider.${savedProvider ?? providerId}.full`);
 
   const body = (() => {
     switch (step) {
       case 0:
         return (
           <div className="space-y-3 text-sm">
-            <p>
-              Meet your <strong>AI Genie</strong>: a small companion that floats on your desktop and keeps an eye on
-              your Claude, Gemini and OpenAI usage.
-            </p>
-            <ul className={`space-y-1.5 text-xs ${muted}`}>
-              <li>• See today's and this week's usage at a glance, with honest labels on where each number comes from.</li>
-              <li>• Get alerts before you hit a limit, and a cheer when your quota renews.</li>
-              <li>• Your API keys stay encrypted on this PC and are never shown in full again.</li>
+            <p>{t('onboarding.meet.intro')}</p>
+            <ul className={`space-y-1.5 text-xs list-disc pl-4 ${muted}`}>
+              <li>{t('onboarding.meet.point1')}</li>
+              <li>{t('onboarding.meet.point2')}</li>
+              <li>{t('onboarding.meet.point3')}</li>
             </ul>
-            <p className={`text-xs ${muted}`}>This takes about a minute. You can skip it and set things up later.</p>
+            <p className={`text-xs ${muted}`}>{t('onboarding.meet.time')}</p>
           </div>
         );
       case 1:
         return (
           <div className="space-y-3 text-sm">
-            <p>Connect one provider to start. You can add the others later in AI Connections.</p>
+            <p>{t('onboarding.connect.intro')}</p>
             {!vaultAvailable && (
-              <p className="text-xs text-rose-400">
-                Windows credential protection is unavailable, so API keys can't be saved safely right now. You can
-                skip this step and connect later.
+              <p role="alert" className="text-xs text-rose-400">
+                {t('onboarding.connect.vaultUnavailable')}
               </p>
             )}
-            <div className="grid grid-cols-3 gap-2">
+            <div role="radiogroup" aria-label={t('chat.provider')} className="grid grid-cols-3 gap-2">
               {PROVIDERS.map((p) => (
                 <button
                   key={p.id}
                   type="button"
+                  role="radio"
+                  aria-checked={providerId === p.id}
                   onClick={() => setProviderId(p.id)}
                   className={`px-2 py-2 rounded-xl text-xs font-medium border transition ${
                     providerId === p.id
@@ -171,12 +169,12 @@ export const OnboardingWizard: React.FC<{
                         : 'border-slate-300 hover:bg-slate-100'
                   }`}
                 >
-                  {p.name}
+                  {t(`provider.${p.id}.full`)}
                 </button>
               ))}
             </div>
             <label className="block text-xs">
-              <span className={muted}>API key</span>
+              <span className={muted}>{t('connections.apiKey')}</span>
               <input
                 type="password"
                 autoComplete="off"
@@ -192,7 +190,7 @@ export const OnboardingWizard: React.FC<{
               onClick={() => void window.genieAPI.openExternalUrl(PROVIDERS.find((p) => p.id === providerId)!.keyUrl)}
               className="text-[11px] text-cyan-400 hover:underline"
             >
-              Where do I get a key?
+              {t('onboarding.connect.whereKey')}
             </button>
             <div className="flex items-center gap-3">
               <button
@@ -201,11 +199,11 @@ export const OnboardingWizard: React.FC<{
                 onClick={() => void handleSave()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
               >
-                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
-                Save key securely
+                {saving ? <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /> : <KeyRound aria-hidden="true" className="w-3.5 h-3.5" />}
+                {t('onboarding.connect.save')}
               </button>
               {saveResult && (
-                <span className={`text-xs ${saveResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>{saveResult.message}</span>
+                <span role={saveResult.ok ? 'status' : 'alert'} className={`text-xs ${saveResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>{saveResult.message}</span>
               )}
             </div>
           </div>
@@ -215,50 +213,44 @@ export const OnboardingWizard: React.FC<{
           <div className="space-y-3 text-sm">
             {savedProvider ? (
               <>
-                <p>
-                  Let's make sure <strong>{providerName}</strong> answers. This sends one lightweight request to the
-                  provider's official API.
-                </p>
+                <p>{t('onboarding.test.intro', { provider: providerName })}</p>
                 <button
                   type="button"
                   disabled={testing}
                   onClick={() => void handleTest()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
                 >
-                  {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PlugZap className="w-3.5 h-3.5" />}
-                  Test connection
+                  {testing ? <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /> : <PlugZap aria-hidden="true" className="w-3.5 h-3.5" />}
+                  {t('connections.test')}
                 </button>
                 {testResult && (
-                  <div className={`flex items-start gap-1.5 text-xs ${testResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {testResult.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
+                  <div role={testResult.ok ? 'status' : 'alert'} className={`flex items-start gap-1.5 text-xs ${testResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {testResult.ok ? <CheckCircle2 aria-hidden="true" className="w-4 h-4 shrink-0" /> : <XCircle aria-hidden="true" className="w-4 h-4 shrink-0" />}
                     <span>
                       {testResult.message}
-                      {!testResult.ok && ' Go back to check the key, or continue and fix it later in AI Connections.'}
+                      {!testResult.ok && ` ${t('onboarding.test.failedHint')}`}
                     </span>
                   </div>
                 )}
               </>
             ) : (
-              <p className={`text-xs ${muted}`}>
-                No provider connected yet, so there's nothing to test. Go back to add a key, or continue and connect
-                later in AI Connections.
-              </p>
+              <p className={`text-xs ${muted}`}>{t('onboarding.test.nothing')}</p>
             )}
           </div>
         );
       case 3:
         return (
           <div className="space-y-3 text-sm">
-            <p>When should the Genie warn you about your daily usage?</p>
-            <div className="flex flex-wrap gap-2">
-              {THRESHOLD_OPTIONS.map((t) => {
-                const on = thresholds.includes(t);
+            <p id="onboarding-alerts">{t('onboarding.alerts.intro')}</p>
+            <div role="group" aria-labelledby="onboarding-alerts" className="flex flex-wrap gap-2">
+              {THRESHOLD_OPTIONS.map((pct) => {
+                const on = thresholds.includes(pct);
                 return (
                   <button
-                    key={t}
+                    key={pct}
                     type="button"
                     aria-pressed={on}
-                    onClick={() => setThresholds((prev) => (on ? prev.filter((x) => x !== t) : [...prev, t]))}
+                    onClick={() => setThresholds((prev) => (on ? prev.filter((x) => x !== pct) : [...prev, pct]))}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
                       on
                         ? 'border-cyan-400 bg-cyan-500/15 text-cyan-300'
@@ -267,28 +259,28 @@ export const OnboardingWizard: React.FC<{
                           : 'border-slate-300 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    {t}%
+                    {pct}%
                   </button>
                 );
               })}
             </div>
             <p className={`text-xs ${muted}`}>
-              Alerts only fire when a limit is known: from the provider, or one you set yourself in AI Connections.
+              {t('onboarding.alerts.note')}
             </p>
           </div>
         );
       default:
         return (
           <div className="space-y-3 text-sm">
-            <p>Here's how to talk to your Genie:</p>
-            <div className={`rounded-2xl border divide-y ${isDark ? 'border-slate-700 divide-slate-800' : 'border-slate-200 divide-slate-200'}`}>
+            <p>{t('onboarding.gestures.intro')}</p>
+            <dl className={`rounded-2xl border divide-y ${isDark ? 'border-slate-700 divide-slate-800' : 'border-slate-200 divide-slate-200'}`}>
               {GESTURES.map((g) => (
-                <div key={g.gesture} className="flex items-start gap-3 px-3 py-2 text-xs">
-                  <span className="w-24 shrink-0 font-semibold text-cyan-400">{g.gesture}</span>
-                  <span className={muted}>{g.effect}</span>
+                <div key={g} className="flex items-start gap-3 px-3 py-2 text-xs">
+                  <dt className="w-24 shrink-0 font-semibold text-cyan-400">{t(`onboarding.gesture.${g}` as MessageKey)}</dt>
+                  <dd className={muted}>{t(`onboarding.gesture.${g}.effect` as MessageKey)}</dd>
                 </div>
               ))}
-            </div>
+            </dl>
           </div>
         );
     }
@@ -297,13 +289,13 @@ export const OnboardingWizard: React.FC<{
   const StepIcon = [Sparkles, KeyRound, PlugZap, BellRing, Hand][step];
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Welcome to AI Genie"
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4">
       <motion.div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="onboarding-title"
+        tabIndex={-1}
         initial={{ opacity: 0, scale: 0.94, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.2 }}
@@ -314,18 +306,18 @@ export const OnboardingWizard: React.FC<{
         <div className="px-6 pt-5 pb-4 bg-gradient-to-br from-cyan-500/15 via-indigo-500/15 to-purple-600/15 border-b border-cyan-500/15">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-cyan-400 via-blue-500 to-purple-600 flex items-center justify-center">
+              <div aria-hidden="true" className="w-9 h-9 rounded-2xl bg-gradient-to-br from-cyan-400 via-blue-500 to-purple-600 flex items-center justify-center">
                 <StepIcon className="w-4 h-4 text-white" />
               </div>
               <div>
                 <div className={`text-[10px] uppercase tracking-wide ${muted}`}>
-                  Step {step + 1} of {STEPS.length}
+                  {t('onboarding.stepOf', { step: step + 1, total: STEPS.length })}
                 </div>
-                <h2 className="text-base font-bold">{STEPS[step]}</h2>
+                <h2 id="onboarding-title" className="text-base font-bold">{t(`onboarding.step.${STEPS[step]}`)}</h2>
               </div>
             </div>
             <button type="button" onClick={() => void finish()} className={`text-xs ${muted} hover:text-cyan-400`}>
-              Skip setup
+              {t('onboarding.skip')}
             </button>
           </div>
           <div className="mt-3 flex gap-1.5" aria-hidden="true">
@@ -352,7 +344,7 @@ export const OnboardingWizard: React.FC<{
             onClick={() => setStep((s) => Math.max(0, s - 1))}
             className={`inline-flex items-center gap-1 text-xs ${muted} hover:text-cyan-400 disabled:opacity-30`}
           >
-            <ChevronLeft className="w-3.5 h-3.5" /> Back
+            <ChevronLeft aria-hidden="true" className="w-3.5 h-3.5" /> {t('common.back')}
           </button>
           {step < 3 && (
             <button
@@ -360,7 +352,7 @@ export const OnboardingWizard: React.FC<{
               onClick={() => setStep((s) => s + 1)}
               className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400"
             >
-              {step === 1 && !savedProvider ? 'Skip for now' : 'Next'} <ChevronRight className="w-3.5 h-3.5" />
+              {step === 1 && !savedProvider ? t('onboarding.skipForNow') : t('common.next')} <ChevronRight aria-hidden="true" className="w-3.5 h-3.5" />
             </button>
           )}
           {step === 3 && (
@@ -369,7 +361,7 @@ export const OnboardingWizard: React.FC<{
               onClick={() => void handleThresholdsNext()}
               className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400"
             >
-              Save &amp; next <ChevronRight className="w-3.5 h-3.5" />
+              {t('onboarding.saveNext')} <ChevronRight aria-hidden="true" className="w-3.5 h-3.5" />
             </button>
           )}
           {step === 4 && (
@@ -378,7 +370,7 @@ export const OnboardingWizard: React.FC<{
               onClick={() => void finish()}
               className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400"
             >
-              <CheckCircle2 className="w-3.5 h-3.5" /> Finish
+              <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" /> {t('onboarding.finish')}
             </button>
           )}
         </div>

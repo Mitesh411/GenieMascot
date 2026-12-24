@@ -42,6 +42,10 @@ export class SettingsManager {
         ...(partial.notifications ?? {}),
       },
       budgets,
+      contextAwareness: {
+        ...base.contextAwareness,
+        ...(partial.contextAwareness ?? {}),
+      },
       seenProvenanceExplainers: Array.from(
         new Set(partial.seenProvenanceExplainers ?? base.seenProvenanceExplainers)
       ),
@@ -58,6 +62,10 @@ export class SettingsManager {
         codex: { ...this.current.budgets.codex },
       },
       seenProvenanceExplainers: [...this.current.seenProvenanceExplainers],
+      contextAwareness: {
+        ...this.current.contextAwareness,
+        dndDays: [...this.current.contextAwareness.dndDays],
+      },
     };
   }
 
@@ -74,6 +82,7 @@ export class SettingsManager {
     merged.notifications.budgetThresholds = Array.from(
       new Set(merged.notifications.budgetThresholds)
     ).sort((a, b) => a - b);
+    merged.contextAwareness.dndDays = Array.from(new Set(merged.contextAwareness.dndDays)).sort((a, b) => a - b);
 
     this.current = merged;
     this.db.setSetting(SETTINGS_KEY, this.current);

@@ -54,9 +54,9 @@ These principles come from the invariants in `Agents.md` §3. Every roadmap item
 | Trust & security | ~~`SEC-03`, `SEC-04`, `SEC-05` open~~ (~~`SEC-03`~~ ✅, ~~`SEC-04`~~ ✅, ~~`SEC-05`~~ ✅, ~~`SEC-06`~~ ✅ Fixed) | ~~Weak protection for keys on some machines~~ |
 | Core correctness | ~~`BUG-02`, `BUG-03`, `BUG-04` open~~ (~~`BUG-02`~~ ✅, ~~`BUG-03`~~ ✅, ~~`BUG-04`~~ ✅ Fixed) | ~~Chat loses recent turns; forms reset mid-typing~~ |
 | Freshness | ~~Hardcoded, outdated model lists; cost always `0` (`estimatedCostUsd: 0` in providers)~~ ✅ Fixed (R-11 live model catalog, N-01 pricing table) | ~~First chat may fail; no idea of spend~~ |
-| Reach | Only 25% of the UI is localized (`BUG-05`); no accessibility work | Non-English users and users with assistive needs are poorly served |
-| Delivery | No CI (`.github/` is missing), no auto-update, no lint, no coverage, no UI/E2E tests | Slow, risky releases; users stay on old builds |
-| Engagement | One chat thread per provider, no streaming, no global hotkey | Low reason to use the Genie daily beyond checking usage |
+| Reach | ~~Only 25% of the UI is localized (`BUG-05`); no accessibility work~~ ✅ Fixed (N-12 full i18n in 6 languages with a CI key check, N-13 accessibility) | ~~Non-English users and users with assistive needs are poorly served~~ |
+| Delivery | No CI (`.github/` is missing), ~~no auto-update~~ ✅ (R-08), no lint, no coverage, ~~no UI/E2E tests~~ ✅ (N-17: React Testing Library suites + Playwright-Electron smoke test) | Slow, risky releases; users stay on old builds |
+| Engagement | ~~One chat thread per provider, no streaming, no global hotkey~~ ✅ Fixed (N-06 streaming, N-07 conversations, N-08 hotkey bubble, N-09 clipboard actions) | ~~Low reason to use the Genie daily beyond checking usage~~ |
 | Docs hygiene | ~~README/Agents.md report 38 tests in 5 suites; the audit reports 31~~ ✅ Fixed (R-14: counts generated from the Vitest run by `npm run docs:metrics`, checked in CI) | ~~Confuses contributors; numbers should come from CI~~ |
 
 ---
@@ -123,22 +123,22 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 ### Epic 2.2 — A better Quick Chat
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| N-06 | **Streaming responses** over SSE, with a "speaking" animation synced to tokens | Feels faster and makes the Genie feel alive | M |
-| N-07 | **Multiple conversations per provider:** new, rename, search, delete, export to Markdown | Chat becomes a real tool | M |
-| N-08 | **Global hotkey** (e.g. `Ctrl+Alt+G`) opens a compact chat bubble next to the Genie | Quick access to AI without switching windows | S |
-| N-09 | **Quick actions from the clipboard** on the radial ring: summarize, explain, translate, fix grammar. Each runs only on an explicit click | Everyday utility | M |
-| N-10 | **Optional chat encryption at rest** with DPAPI (`SEC-07`), plus retention controls (keep 30/90/365 days or forever) (`PERF-05`) | Privacy for sensitive prompts; memory use stays bounded | M |
-| N-11 | `PRAGMA user_version` migration runner (prerequisite for N-07 and N-10) | Safe schema changes | S |
+| ~~N-06~~ ✅ **FIXED** | ~~**Streaming responses** over SSE, with a "speaking" animation synced to tokens~~ | ~~Feels faster and makes the Genie feel alive~~ | ~~M~~ |
+| ~~N-07~~ ✅ **FIXED** | ~~**Multiple conversations per provider:** new, rename, search, delete, export to Markdown~~ | ~~Chat becomes a real tool~~ | ~~M~~ |
+| ~~N-08~~ ✅ **FIXED** | ~~**Global hotkey** (e.g. `Ctrl+Alt+G`) opens a compact chat bubble next to the Genie~~ | ~~Quick access to AI without switching windows~~ | ~~S~~ |
+| ~~N-09~~ ✅ **FIXED** | ~~**Quick actions from the clipboard** on the radial ring: summarize, explain, translate, fix grammar. Each runs only on an explicit click~~ | ~~Everyday utility~~ | ~~M~~ |
+| ~~N-10~~ ✅ **FIXED** | ~~**Optional chat encryption at rest** with DPAPI (`SEC-07`), plus retention controls (keep 30/90/365 days or forever) (`PERF-05`)~~ | ~~Privacy for sensitive prompts; memory use stays bounded~~ | ~~M~~ |
+| ~~N-11~~ ✅ **FIXED** | ~~`PRAGMA user_version` migration runner (prerequisite for N-07 and N-10)~~ | ~~Safe schema changes~~ | ~~S~~ |
 
 ### Epic 2.3 — Polish, reach & accessibility
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| N-12 | **Full i18n** across all 5 tabs, mascot speech bubbles, tray and context menu; fill the missing keys in `de`/`fr`/`ja`/`hi`; add a CI check that every key exists in every language (`BUG-05`) | Non-English markets are fully served | M |
-| N-13 | **Accessibility:** keyboard navigation, ARIA labels, honor the Windows "reduce motion" setting, high-contrast theme, alt text for charts | Inclusive, and often required for enterprise purchasing | M |
-| N-14 | **Context-aware Genie:** auto-hide during full-screen apps, presentations and Focus Assist; a "Do not disturb" schedule | Keeps the "never in the way" promise | M |
-| N-15 | **Battery & idle efficiency:** stop the animation loop when paused, use sprite-based glow, cap at 30 fps when idle, lazy-load dashboard tabs (`PERF-02`, `PERF-03`) | Lower CPU and battery use; faster dashboard opening | M |
-| N-16 | Settings gaps: custom threshold input, "Reset Genie position", menu items that open the right settings section (`BUG-06`, `BUG-09`) | Fewer small annoyances | S |
-| N-17 | **UI tests** (React Testing Library) for `ConnectionsTab`, `QuickChatTab` and `SettingsTab`, plus a **Playwright-for-Electron** smoke test (click-through, tray, DPAPI round trip) | Catches the kind of bug BUG-03 was, automatically | L |
+| ~~N-12~~ ✅ **FIXED** | ~~**Full i18n** across all 5 tabs, mascot speech bubbles, tray and context menu; fill the missing keys in `de`/`fr`/`ja`/`hi`; add a CI check that every key exists in every language (`BUG-05`)~~ | ~~Non-English markets are fully served~~ | ~~M~~ |
+| ~~N-13~~ ✅ **FIXED** | ~~**Accessibility:** keyboard navigation, ARIA labels, honor the Windows "reduce motion" setting, high-contrast theme, alt text for charts~~ | ~~Inclusive, and often required for enterprise purchasing~~ | ~~M~~ |
+| ~~N-14~~ ✅ **FIXED** | ~~**Context-aware Genie:** auto-hide during full-screen apps, presentations and Focus Assist; a "Do not disturb" schedule~~ | ~~Keeps the "never in the way" promise~~ | ~~M~~ |
+| ~~N-15~~ ✅ **FIXED** | ~~**Battery & idle efficiency:** stop the animation loop when paused, use sprite-based glow, cap at 30 fps when idle, lazy-load dashboard tabs (`PERF-02`, `PERF-03`)~~ | ~~Lower CPU and battery use; faster dashboard opening~~ | ~~M~~ |
+| ~~N-16~~ ✅ **FIXED** | ~~Settings gaps: custom threshold input, "Reset Genie position", menu items that open the right settings section (`BUG-06`, `BUG-09`)~~ | ~~Fewer small annoyances~~ | ~~S~~ |
+| ~~N-17~~ ✅ **FIXED** | ~~**UI tests** (React Testing Library) for `ConnectionsTab`, `QuickChatTab` and `SettingsTab`, plus a **Playwright-for-Electron** smoke test (click-through, tray, DPAPI round trip)~~ | ~~Catches the kind of bug BUG-03 was, automatically~~ | ~~L~~ |
 
 **Phase 2 success metrics:** weekly active retention ≥ 40% (opt-in local analytics, see §9) · ≥ 30% of weekly actives use Quick Chat · idle CPU < 1% on a mid-range laptop · 100% i18n key coverage.
 
@@ -187,7 +187,7 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 | 3 | ~~R-11~~ ✅ Live model catalog | All new users | High | High | M | Outdated defaults break first impressions today |
 | 4 | R-06 CI | Team | High | High | M | Makes everything after it cheaper |
 | 5 | ~~N-01~~ ✅ / ~~N-02~~ ✅ Spend + forecast | Paid-API users | High | Medium | M | The most valuable metric we don't show yet |
-| 6 | N-06/N-08 Streaming + hotkey | Chat users | Medium-High | Medium | S–M | Biggest boost to daily use |
+| 6 | ~~N-06~~ ✅ / ~~N-08~~ ✅ Streaming + hotkey | Chat users | Medium-High | Medium | S–M | Biggest boost to daily use |
 | 7 | L-01 Provider plugins | Future growth | High | Medium | L | Needed before L-02 and L-03 |
 
 ---
@@ -216,7 +216,7 @@ Supporting metrics: activation (provider connected in the first session), sync s
 | Pricing table goes stale | High | Medium | Version the table, show its "as of" date in the UI, ship updates through auto-update, show "Unknown pricing" rather than guess |
 | Pressure to show "usage" that providers don't expose (e.g. consumer subscription plans) | High | High | Principle 1 cannot be broken: show `unavailable` with an explanation, never scrape |
 | Feature creep dilutes the lightweight mascot | Medium | Medium | Performance budget in CI (bundle size, idle CPU); new surfaces load lazily |
-| `sql.js` keeps the whole DB in memory as chat grows | Medium | Medium | Retention controls (N-10); evaluate `better-sqlite3` or a native SQLite build once CI builds native modules |
+| `sql.js` keeps the whole DB in memory as chat grows | Medium | Medium | ~~Retention controls (N-10)~~ ✅ shipped; evaluate `better-sqlite3` or a native SQLite build once CI builds native modules |
 | Recharts v2 is deprecated | Low | Low | Migrate to v3 together with N-15 lazy loading |
 
 ---
@@ -242,8 +242,9 @@ Supporting metrics: activation (provider connected in the first session), sync s
 
 ## 13. Immediate Next Steps (next 2 weeks)
 
-1. ~~Triage R-01 to R-05 into the current sprint; each fix gets a regression test (follow the `tests/audit-fixes.test.ts` pattern).~~ ✅ **FIXED** *(All five fixed; regression tests in `tests/release-blockers.test.ts`. R-03 is a React state fix with no automated UI test yet; see N-17.)*
+1. ~~Triage R-01 to R-05 into the current sprint; each fix gets a regression test (follow the `tests/audit-fixes.test.ts` pattern).~~ ✅ **FIXED** *(All five fixed; regression tests in `tests/release-blockers.test.ts`. R-03 is now covered by a React Testing Library test in `tests/components/ConnectionsTab.test.tsx` (N-17).)*
 2. ~~Start the code-signing certificate procurement (R-07).~~ ✅ **FIXED** *(Signing pipeline, `signAndEditExecutable: true`, and verification ready; supply org Azure Trusted Signing or EV secrets in GitHub Actions to sign releases.)*
 3. Set up the CI skeleton (R-06) so the remaining Phase 1 work merges through it.
-4. ~~Prototype R-11 (live model catalog) and remove the outdated defaults from `ConnectionsTab.tsx`.~~ ✅ **FIXED** *(Shipped together with R-12–R-14 and N-01–N-05 on 2026-12-24; regression tests in `tests/roadmap-features.test.ts`. R-12 and R-13 are React UI with no automated UI test yet; see N-17.)*
+4. ~~Prototype R-11 (live model catalog) and remove the outdated defaults from `ConnectionsTab.tsx`.~~ ✅ **FIXED** *(Shipped together with R-12–R-14 and N-01–N-05 on 2026-12-24; regression tests in `tests/roadmap-features.test.ts`. R-12 and R-13 are React UI; the Playwright smoke test (N-17) checks the onboarding dialog on first run.)*
 5. Review this roadmap with stakeholders and answer the open questions in §12 by the end of January 2027.
+6. ~~Ship Epic 2.2 and Epic 2.3 (N-06 to N-17).~~ ✅ **FIXED** *(2026-12-24: streaming, conversations, hotkey bubble, clipboard actions, chat encryption and retention, migration runner, full i18n, accessibility, context awareness, battery work, settings gaps and UI/E2E tests. Regression tests in `tests/n06-n16-features.test.ts`, `tests/i18n.test.ts`, `tests/components/` and `tests/e2e/smoke.spec.ts`.)*

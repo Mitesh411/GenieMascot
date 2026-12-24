@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { normalizeAccelerator } from './hotkey';
 
 export const providerIdSchema = z.enum(['claude', 'gemini', 'codex']);
 
@@ -63,6 +64,26 @@ export const providerBudgetSchema = z.object({
   blockQuickChatWhenExceeded: z.boolean(),
 });
 
+const timeOfDaySchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM (24-hour)');
+
+export const contextAwarenessSchema = z.object({
+  hideInFullscreen: z.boolean(),
+  respectFocusAssist: z.boolean(),
+  dndManual: z.boolean(),
+  dndScheduleEnabled: z.boolean(),
+  dndStart: timeOfDaySchema,
+  dndEnd: timeOfDaySchema,
+  dndDays: z.array(z.number().int().min(0).max(6)).max(7),
+});
+
+/** N-08: Electron accelerator with at least one of Ctrl/Alt/Super; normalised on parse. */
+export const acceleratorSchema = z
+  .string()
+  .trim()
+  .max(60)
+  .refine((v) => normalizeAccelerator(v) !== null, 'Use a combination with Ctrl, Alt or Win, e.g. Ctrl+Alt+G')
+  .transform((v) => normalizeAccelerator(v) as string);
+
 export const partialAppSettingsSchema = z.object({
   genieSize: z.enum(['small', 'medium', 'large', 'xl']).optional(),
   geniePosition: z
@@ -79,7 +100,7 @@ export const partialAppSettingsSchema = z.object({
   animationSpeed: z.number().min(0.5).max(2.0).optional(),
   animationsPaused: z.boolean().optional(),
   soundEffects: z.boolean().optional(),
-  theme: z.enum(['dark', 'light']).optional(),
+  theme: z.enum(['dark', 'light', 'high_contrast']).optional(),
   launchAtStartup: z.boolean().optional(),
   alwaysOnTop: z.boolean().optional(),
   transparency: z.number().min(0.5).max(1.0).optional(),
@@ -102,12 +123,57 @@ export const partialAppSettingsSchema = z.object({
       codex: providerBudgetSchema.partial().optional(),
     })
     .optional(),
+  // Only the dedicated chat:set-encryption channel may change this; settings:update drops it.
+  chatEncryptionEnabled: z.boolean().optional(),
+  historyRetentionDays: z.union([z.literal(30), z.literal(90), z.literal(365)]).nullable().optional(),
+  globalHotkeyEnabled: z.boolean().optional(),
+  globalHotkey: acceleratorSchema.optional(),
+  quickActionProvider: z.enum(['auto', 'claude', 'gemini', 'codex']).optional(),
+  contextAwareness: contextAwarenessSchema.partial().optional(),
+  reduceMotion: z.enum(['system', 'on', 'off']).optional(),
 });
 
 export const chatPromptSchema = z.object({
   providerId: providerIdSchema,
   prompt: z.string().trim().min(1).max(8000),
 });
+
+const conversationIdSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+
+/** N-06 / N-07: chat:send payload from a renderer. */
+export const chatSendPayloadSchema = chatPromptSchema.extend({
+  conversationId: conversationIdSchema.nullable().optional(),
+  /** Correlates streamed deltas with this request in the renderer. */
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+});
+
+export const conversationIdArgSchema = conversationIdSchema;
+
+export const conversationRenameSchema = z.object({
+  conversationId: conversationIdSchema,
+  title: z.string().trim().min(1).max(80),
+});
+
+export const conversationSearchSchema = z.object({
+  query: z.string().trim().min(1).max(200),
+  providerId: providerIdSchema.optional(),
+});
+
+export const booleanArgSchema = z.boolean();
+
+export const quickActionIdSchema = z.enum(['summarize', 'explain', 'translate', 'fix_grammar']);
+
+export const settingsSectionSchema = z.enum([
+  'appearance',
+  'notifications',
+  'budgets',
+  'privacy',
+  'hotkey',
+  'context',
+  'accessibility',
+  'updates',
+  'data',
+]);
 
 // External provider API response schemas (strict validation of external responses)
 export const anthropicModelsResponseSchema = z.object({
@@ -191,6 +257,56 @@ export const geminiGenerateResponseSchema = z.object({
     .optional(),
 });
 
+// --- N-06: streaming chat events (validated per event; unknown fields are ignored) ---
+
+const tokenCount = z.number().int().nonnegative();
+
+/** Anthropic Messages API stream events (message_start, content_block_delta, message_delta, error, …). */
+export const anthropicStreamEventSchema = z.object({
+  type: z.string(),
+  message: z
+    .object({
+      model: z.string().optional(),
+      usage: z.object({ input_tokens: tokenCount.optional(), output_tokens: tokenCount.optional() }).optional(),
+    })
+    .optional(),
+  delta: z
+    .object({
+      type: z.string().optional(),
+      text: z.string().optional(),
+    })
+    .optional(),
+  usage: z.object({ input_tokens: tokenCount.optional(), output_tokens: tokenCount.optional() }).optional(),
+  error: z.object({ type: z.string().optional(), message: z.string().optional() }).optional(),
+});
+
+/** OpenAI Chat Completions stream chunks (with stream_options.include_usage). */
+export const openaiStreamChunkSchema = z.object({
+  model: z.string().optional(),
+  choices: z
+    .array(
+      z.object({
+        delta: z.object({ content: z.string().nullable().optional() }).optional(),
+      })
+    )
+    .default([]),
+  usage: z
+    .object({
+      prompt_tokens: tokenCount.default(0),
+      completion_tokens: tokenCount.default(0),
+      total_tokens: tokenCount.default(0),
+    })
+    .nullable()
+    .optional(),
+  error: z.object({ message: z.string().optional() }).optional(),
+});
+
+/** Gemini streamGenerateContent (alt=sse) chunks; usageMetadata is cumulative. */
+export const geminiStreamChunkSchema = geminiGenerateResponseSchema.extend({
+  modelVersion: z.string().optional(),
+  error: z.object({ message: z.string().optional() }).optional(),
+});
+
 export const openaiModelsResponseSchema = z.object({
   data: z.array(
     z.object({
@@ -266,6 +382,7 @@ export const genieAnimationStateSchema = z.enum([
   'magic_wand',
   'notify',
   'goodbye',
+  'speaking',
 ]);
 
 export const mascotEventPayloadSchema = z

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { GenieAnimationState, GenieAppearance } from '@shared/types';
+import { frameIntervalMs, shouldRunParticles, spriteKey } from './particleScheduler';
 
 interface Particle {
   x: number;
@@ -31,7 +32,13 @@ interface Props {
   appearance: GenieAppearance;
   speed: number;
   paused: boolean;
+  /** N-15: window hidden / minimised (document.visibilityState). */
+  hidden?: boolean;
+  /** N-13: no particle motion at all. */
+  reducedMotion?: boolean;
 }
+
+const MAX_SPRITES = 160;
 
 export const MagicParticlesCanvas: React.FC<Props> = ({
   width,
@@ -40,7 +47,11 @@ export const MagicParticlesCanvas: React.FC<Props> = ({
   appearance,
   speed,
   paused,
+  hidden = false,
+  reducedMotion = false,
 }) => {
+  const spritesRef = useRef(new Map<string, HTMLCanvasElement>());
+  const burstUntilRef = useRef(0);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const particlesRef = useRef<Particle[]>([]);
   const animRef = useRef(animation);
@@ -50,6 +61,9 @@ export const MagicParticlesCanvas: React.FC<Props> = ({
 
   useEffect(() => {
     animRef.current = animation;
+    if (animation === 'heart' || animation === 'celebrate' || animation === 'welcome' || animation === 'magic_wand') {
+      burstUntilRef.current = performance.now() + 2500;
+    }
     // Burst particles immediately on special reactions
     const colors = PALETTE_COLORS[appearanceRef.current];
     const cx = width * 0.5;
@@ -126,6 +140,8 @@ export const MagicParticlesCanvas: React.FC<Props> = ({
     pausedRef.current = paused;
   }, [paused]);
 
+  const running = shouldRunParticles(paused, hidden, reducedMotion);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -135,38 +151,107 @@ export const MagicParticlesCanvas: React.FC<Props> = ({
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = width * dpr;
     canvas.height = height * dpr;
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    if (!running) {
+      // N-15: no RAF loop at all while paused, hidden or reduced-motion. Clear stale frames.
+      ctx.clearRect(0, 0, width, height);
+      particlesRef.current = [];
+      return;
+    }
 
     let rafId = 0;
     let frameCount = 0;
+    let lastFrame = 0;
 
-    const drawStar = (c: CanvasRenderingContext2D, r: number) => {
+    const drawStarPath = (c: CanvasRenderingContext2D, cx: number, cy: number, r: number) => {
       c.beginPath();
       for (let i = 0; i < 4; i++) {
         const angle = (i * Math.PI) / 2;
-        c.lineTo(Math.cos(angle) * r, Math.sin(angle) * r);
-        c.lineTo(Math.cos(angle + Math.PI / 4) * (r * 0.32), Math.sin(angle + Math.PI / 4) * (r * 0.32));
+        c.lineTo(cx + Math.cos(angle) * r, cy + Math.sin(angle) * r);
+        c.lineTo(cx + Math.cos(angle + Math.PI / 4) * (r * 0.32), cy + Math.sin(angle + Math.PI / 4) * (r * 0.32));
       }
       c.closePath();
       c.fill();
     };
 
-    const tick = () => {
-      rafId = requestAnimationFrame(tick);
-      if (pausedRef.current) return;
+    /** N-15: render each glowing shape once into an offscreen canvas instead of shadowBlur per frame. */
+    const getSprite = (kind: Particle['kind'] | 'orb', color: string, size: number): HTMLCanvasElement => {
+      const key = spriteKey(kind, color, size);
+      const cache = spritesRef.current;
+      const hit = cache.get(key);
+      if (hit) return hit;
+      const r = Math.max(1, Math.round(size));
+      const blur = kind === 'sparkle' ? 6 : kind === 'orb' ? 10 : 8;
+      const dim = Math.ceil((r + blur) * 2 * dpr) + 2;
+      const off = document.createElement('canvas');
+      off.width = dim;
+      off.height = dim;
+      const o = off.getContext('2d');
+      if (o) {
+        o.scale(dpr, dpr);
+        const c = dim / dpr / 2;
+        o.shadowColor = kind === 'heart' ? '#fb7185' : kind === 'zzz' ? '#38bdf8' : kind === 'orb' ? '#22d3ee' : color;
+        o.shadowBlur = blur;
+        o.fillStyle = color;
+        if (kind === 'heart') {
+          o.font = `${r}px "Segoe UI Emoji", sans-serif`;
+          o.textAlign = 'center';
+          o.textBaseline = 'middle';
+          o.fillText('❤️', c, c);
+        } else if (kind === 'zzz') {
+          o.font = `700 ${r}px "Segoe UI", sans-serif`;
+          o.textAlign = 'center';
+          o.textBaseline = 'middle';
+          o.fillText('Z', c, c);
+        } else if (kind === 'star') {
+          drawStarPath(o, c, c, r);
+        } else {
+          o.beginPath();
+          o.arc(c, c, kind === 'orb' ? r : r * 0.55, 0, Math.PI * 2);
+          o.fill();
+        }
+      }
+      if (cache.size >= MAX_SPRITES) cache.clear();
+      cache.set(key, off);
+      return off;
+    };
 
+    const drawSprite = (sprite: HTMLCanvasElement, x: number, y: number, rotation: number, alpha: number) => {
+      const w = sprite.width / dpr;
+      const h = sprite.height / dpr;
+      ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+      if (rotation) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(rotation);
+        ctx.drawImage(sprite, -w / 2, -h / 2, w, h);
+        ctx.restore();
+      } else {
+        ctx.drawImage(sprite, x - w / 2, y - h / 2, w, h);
+      }
+    };
+
+    const tick = (now: number) => {
+      rafId = requestAnimationFrame(tick);
+      const burst = now < burstUntilRef.current || particlesRef.current.some((p) => p.kind === 'heart');
+      const interval = frameIntervalMs(animRef.current, burst);
+      if (lastFrame && now - lastFrame < interval - 1) return;
+      // Scale motion by elapsed time so the look is the same at 15, 30 or 60 fps.
+      const step = lastFrame ? Math.min(4, (now - lastFrame) / (1000 / 60)) : 1;
+      lastFrame = now;
       frameCount++;
-      // Keep CPU ultra-light when sleeping (render every 3rd frame)
-      if (animRef.current === 'sleeping' && frameCount % 3 !== 0) return;
 
       ctx.clearRect(0, 0, width, height);
       const colors = PALETTE_COLORS[appearanceRef.current];
-      const sp = speedRef.current;
+      const sp = speedRef.current * step;
+      const sleeping = animRef.current === 'sleeping';
 
-      // Ambient spawning
-      const maxAmbient = animRef.current === 'sleeping' ? 7 : 18;
-      if (particlesRef.current.length < maxAmbient && frameCount % (animRef.current === 'sleeping' ? 28 : 9) === 0) {
-        if (animRef.current === 'sleeping') {
+      // Ambient spawning (spawn cadence measured in 60 fps-equivalent frames)
+      const maxAmbient = sleeping ? 7 : 18;
+      const spawnEvery = sleeping ? 28 : 9;
+      if (particlesRef.current.length < maxAmbient && Math.random() < step / spawnEvery) {
+        if (sleeping) {
           particlesRef.current.push({
             x: width * 0.56 + (Math.random() - 0.5) * 16,
             y: height * 0.34,
@@ -203,20 +288,12 @@ export const MagicParticlesCanvas: React.FC<Props> = ({
 
       // Thinking orbiting glowing orbs
       if (animRef.current === 'thinking') {
-        const t = frameCount * 0.05 * sp;
+        const t = (now / 1000) * 3 * speedRef.current;
         for (let i = 0; i < 3; i++) {
           const ang = t + (i * Math.PI * 2) / 3;
           const ox = width * 0.5 + Math.cos(ang) * 58;
           const oy = height * 0.3 + Math.sin(ang) * 18;
-          ctx.save();
-          ctx.globalAlpha = 0.85;
-          ctx.shadowColor = '#22d3ee';
-          ctx.shadowBlur = 10;
-          ctx.fillStyle = i === 0 ? '#fbbf24' : '#38bdf8';
-          ctx.beginPath();
-          ctx.arc(ox, oy, 3.8, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+          drawSprite(getSprite('orb', i === 0 ? '#fbbf24' : '#38bdf8', 3.8), ox, oy, 0, 0.85);
         }
       }
 
@@ -231,51 +308,19 @@ export const MagicParticlesCanvas: React.FC<Props> = ({
 
         const progress = p.life / p.maxLife;
         p.alpha =
-          progress < 0.2
-            ? (progress / 0.2) * p.maxAlpha
-            : (1 - (progress - 0.2) / 0.8) * p.maxAlpha;
+          progress < 0.2 ? (progress / 0.2) * p.maxAlpha : (1 - (progress - 0.2) / 0.8) * p.maxAlpha;
 
-        ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rotation);
-        ctx.globalAlpha = Math.max(0, Math.min(1, p.alpha));
-
-        if (p.kind === 'heart') {
-          ctx.font = `${Math.round(p.size)}px "Segoe UI Emoji", sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.shadowColor = '#fb7185';
-          ctx.shadowBlur = 10;
-          ctx.fillText('❤️', 0, 0);
-        } else if (p.kind === 'zzz') {
-          ctx.font = `700 ${Math.round(p.size)}px "Segoe UI", sans-serif`;
-          ctx.fillStyle = p.color;
-          ctx.shadowColor = '#38bdf8';
-          ctx.shadowBlur = 8;
-          ctx.fillText('Z', 0, 0);
-        } else if (p.kind === 'star') {
-          ctx.fillStyle = p.color;
-          ctx.shadowColor = p.color;
-          ctx.shadowBlur = 8;
-          drawStar(ctx, p.size);
-        } else {
-          ctx.fillStyle = p.color;
-          ctx.shadowColor = p.color;
-          ctx.shadowBlur = 6;
-          ctx.beginPath();
-          ctx.arc(0, 0, p.size * 0.55, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        ctx.restore();
+        drawSprite(getSprite(p.kind, p.color, p.size), p.x, p.y, p.kind === 'sparkle' ? 0 : p.rotation, p.alpha);
         alive.push(p);
       }
+      ctx.globalAlpha = 1;
       particlesRef.current = alive;
+      void frameCount;
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [width, height]);
+  }, [width, height, running]);
 
   return (
     <canvas
