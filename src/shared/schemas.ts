@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { normalizeAccelerator } from './hotkey';
+import { PROVIDER_IDS, type ProviderId } from './providerRegistry';
 
-export const providerIdSchema = z.enum(['claude', 'gemini', 'codex']);
+/** L-01: accepts exactly the ids registered in `providerRegistry.ts`. */
+export const providerIdSchema = z.enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]]);
 
 export const authMethodSchema = z.enum([
   'api_key',
@@ -117,18 +119,14 @@ export const partialAppSettingsSchema = z.object({
     .max(3)
     .optional(),
   budgets: z
-    .object({
-      claude: providerBudgetSchema.partial().optional(),
-      gemini: providerBudgetSchema.partial().optional(),
-      codex: providerBudgetSchema.partial().optional(),
-    })
+    .partialRecord(providerIdSchema, providerBudgetSchema.partial())
     .optional(),
   // Only the dedicated chat:set-encryption channel may change this; settings:update drops it.
   chatEncryptionEnabled: z.boolean().optional(),
   historyRetentionDays: z.union([z.literal(30), z.literal(90), z.literal(365)]).nullable().optional(),
   globalHotkeyEnabled: z.boolean().optional(),
   globalHotkey: acceleratorSchema.optional(),
-  quickActionProvider: z.enum(['auto', 'claude', 'gemini', 'codex']).optional(),
+  quickActionProvider: z.union([z.literal('auto'), providerIdSchema]).optional(),
   contextAwareness: contextAwarenessSchema.partial().optional(),
   reduceMotion: z.enum(['system', 'on', 'off']).optional(),
 });

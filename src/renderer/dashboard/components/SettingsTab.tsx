@@ -46,6 +46,7 @@ import { LANGUAGE_NATIVE_NAMES, SUPPORTED_LANGUAGES, type MessageKey } from '@sh
 import { RETENTION_CHOICES } from '@shared/defaults';
 import { acceleratorFromKeyboardEvent, formatAccelerator } from '@shared/hotkey';
 import { useI18n } from '@renderer/shared/i18n';
+import { PROVIDER_IDS } from '@shared/providerRegistry';
 import { useSystemReducedMotion } from '@renderer/shared/accessibility';
 
 interface Props {
@@ -70,7 +71,6 @@ interface Props {
   onResetDatabase: () => Promise<void>;
 }
 
-const PROVIDER_IDS: ProviderId[] = ['claude', 'gemini', 'codex'];
 const PRESET_THRESHOLDS = [50, 75, 90, 100];
 const MAX_THRESHOLDS = 10;
 const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6];

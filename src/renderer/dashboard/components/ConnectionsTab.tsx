@@ -12,6 +12,7 @@ import { StatusPill } from './SharedBadges';
 import { DEFAULT_MODELS, type ModelCatalog } from '@shared/modelCatalog';
 import { describeModelPricing } from '@shared/pricing';
 import { useI18n } from '@renderer/shared/i18n';
+import { PROVIDER_IDS, getAuthModeSpec, getProviderManifest } from '@shared/providerRegistry';
 
 interface Props {
   configs: Record<ProviderId, ProviderConnectionConfig> | null;
@@ -20,24 +21,6 @@ interface Props {
   onRefresh: () => Promise<void>;
 }
 
-const PROVIDER_META: Record<
-  ProviderId,
-  { consoleUrl: string; supportsAdmin: boolean; supportsCloudMonitoring?: boolean }
-> = {
-  claude: { consoleUrl: 'https://console.anthropic.com/settings/keys', supportsAdmin: true },
-  gemini: { consoleUrl: 'https://aistudio.google.com/apikey', supportsAdmin: false, supportsCloudMonitoring: true },
-  codex: { consoleUrl: 'https://platform.openai.com/api-keys', supportsAdmin: true },
-};
-
-const PROVIDERS: ProviderId[] = ['claude', 'gemini', 'codex'];
-const RESET_SCHEDULES: ResetScheduleType[] = [
-  'provider_header',
-  'daily_pacific',
-  'daily_utc',
-  'daily_local',
-  'rolling_24h',
-  'custom_hour',
-];
 
 export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isDark, onRefresh }) => {
   const { t, locale } = useI18n();
@@ -59,7 +42,9 @@ export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isD
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const activeConfig = configs?.[selected];
-  const meta = PROVIDER_META[selected];
+  // L-01: everything provider-specific in this form comes from the provider's manifest.
+  const meta = getProviderManifest(selected);
+  const authMode = getAuthModeSpec(selected, authMethod) ?? meta.authModes[0];
   const providerName = t(`provider.${selected}.full`);
 
   // R-11: model picker is filled from each provider's official Models API (cached in the
@@ -130,9 +115,10 @@ export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isD
         providerId: selected,
         authMethod,
         apiKey: apiKey.trim() || undefined,
-        adminKey: adminKey.trim() || undefined,
-        organizationId: orgId.trim() || undefined,
-        projectId: projectId.trim() || undefined,
+        // Send only what the selected auth mode uses; the provider's schema rejects the rest.
+        adminKey: authMode.usesAdminSecret ? adminKey.trim() || undefined : undefined,
+        organizationId: meta.fields.organizationId ? orgId.trim() || undefined : undefined,
+        projectId: authMode.requiresProjectId ? projectId.trim() || undefined : undefined,
         model: effectiveModel,
         customDailyLimit: dailyLimit.trim() ? Number(dailyLimit) : null,
         customWeeklyLimit: weeklyLimit.trim() ? Number(weeklyLimit) : null,
@@ -214,7 +200,7 @@ export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isD
 
       {/* Provider Selector */}
       <div role="radiogroup" aria-label={t('chat.provider')} className="grid grid-cols-3 gap-3">
-        {PROVIDERS.map((id) => {
+        {PROVIDER_IDS.map((id) => {
           const cfg = configs?.[id];
           const isSel = selected === id;
           return (
@@ -270,11 +256,11 @@ export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isD
               {t('connections.authMode')}
             </label>
             <select id="auth-method" value={authMethod} onChange={(e) => setAuthMethod(e.target.value as AuthMethod)} className={field}>
-              <option value="api_key">{t('connections.auth.api_key')}</option>
-              {meta.supportsAdmin && <option value="admin_api_key">{t('connections.auth.admin_api_key')}</option>}
-              {meta.supportsCloudMonitoring && (
-                <option value="google_oauth_monitoring">{t('connections.auth.google_oauth_monitoring')}</option>
-              )}
+              {meta.authModes.map((mode) => (
+                <option key={mode.method} value={mode.method}>
+                  {t(`connections.auth.${mode.method}`)}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -340,7 +326,7 @@ export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isD
             </div>
           </div>
 
-          {(authMethod === 'admin_api_key' || authMethod === 'google_oauth_monitoring') && (
+          {authMode.usesAdminSecret && (
             <div>
               <label htmlFor="admin-key" className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
                 {authMethod === 'google_oauth_monitoring' ? t('connections.oauthToken') : t('connections.adminKey')}
@@ -360,7 +346,7 @@ export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isD
             </div>
           )}
 
-          {selected === 'codex' && (
+          {meta.fields.organizationId && (
             <div>
               <label htmlFor="org-id" className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
                 {t('connections.orgId')}
@@ -369,7 +355,7 @@ export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isD
             </div>
           )}
 
-          {selected === 'gemini' && authMethod === 'google_oauth_monitoring' && (
+          {authMode.requiresProjectId && (
             <div>
               <label htmlFor="project-id" className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
                 {t('connections.projectId')}
@@ -441,7 +427,7 @@ export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isD
                 onChange={(e) => setResetSchedule(e.target.value as ResetScheduleType)}
                 className={field}
               >
-                {RESET_SCHEDULES.map((r) => (
+                {meta.resetSchedule.supported.map((r) => (
                   <option key={r} value={r}>
                     {t(`connections.reset.${r}`)}
                   </option>

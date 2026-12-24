@@ -1,5 +1,6 @@
 import type { AppSettings, ProviderBudget, ProviderId } from '@shared/types';
 import { DEFAULT_SETTINGS } from '@shared/defaults';
+import { mapProviders } from '@shared/providerRegistry';
 import { partialAppSettingsSchema } from '@shared/schemas';
 import type { DatabaseService } from '@main/database/DatabaseService';
 
@@ -30,10 +31,10 @@ export class SettingsManager {
   }
 
   private mergeSettings(base: AppSettings, partial: Partial<AppSettings>): AppSettings {
-    const budgets = {} as Record<ProviderId, ProviderBudget>;
-    for (const id of ['claude', 'gemini', 'codex'] as ProviderId[]) {
-      budgets[id] = { ...base.budgets[id], ...(partial.budgets?.[id] ?? {}) };
-    }
+    const budgets: Record<ProviderId, ProviderBudget> = mapProviders((id) => ({
+      ...base.budgets[id],
+      ...(partial.budgets?.[id] ?? {}),
+    }));
     return {
       ...base,
       ...partial,
@@ -56,11 +57,7 @@ export class SettingsManager {
     return {
       ...this.current,
       notifications: { ...this.current.notifications },
-      budgets: {
-        claude: { ...this.current.budgets.claude },
-        gemini: { ...this.current.budgets.gemini },
-        codex: { ...this.current.budgets.codex },
-      },
+      budgets: mapProviders((id) => ({ ...this.current.budgets[id] })),
       seenProvenanceExplainers: [...this.current.seenProvenanceExplainers],
       contextAwareness: {
         ...this.current.contextAwareness,

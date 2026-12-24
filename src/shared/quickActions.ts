@@ -1,4 +1,5 @@
 import type { ProviderId, QuickActionId, SupportedLanguage as AppLanguage } from './types';
+import { providersByQuickActionPriority } from './providerRegistry';
 
 /**
  * N-09: clipboard quick actions. Pure helpers shared by main (prompt building, provider choice)
@@ -83,6 +84,5 @@ export function pickQuickActionProvider(
   connected: ProviderId[]
 ): ProviderId | null {
   if (preferred !== 'auto' && connected.includes(preferred)) return preferred;
-  const order: ProviderId[] = ['claude', 'codex', 'gemini'];
-  return order.find((p) => connected.includes(p)) ?? null;
+  return providersByQuickActionPriority().find((p) => connected.includes(p)) ?? null;
 }

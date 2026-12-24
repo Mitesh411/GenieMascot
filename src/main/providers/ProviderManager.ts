@@ -19,6 +19,9 @@ import type { AnalyticsEngine } from '@main/analytics/AnalyticsEngine';
 import type { NotificationManager } from '@main/notifications/NotificationManager';
 import type { DecryptedProviderAuth, ProviderAdapter } from './BaseProvider';
 import { ChatStore } from '@main/chat/ChatStore';
+import { PROVIDER_IDS, mapProviders } from '@shared/providerRegistry';
+import type { ProviderRegistry } from './ProviderRegistry';
+import { createDefaultProviderRegistry } from './plugins';
 
 export interface QuickChatOptions {
   /** N-07: conversation to continue; a new one is created when missing or invalid. */
@@ -46,10 +49,6 @@ import {
 } from '@shared/modelCatalog';
 
 const MODEL_CATALOG_KEY = 'model_catalog_v1';
-const PROVIDER_IDS: ProviderId[] = ['claude', 'gemini', 'codex'];
-import { ClaudeProvider } from './ClaudeProvider';
-import { GeminiProvider } from './GeminiProvider';
-import { CodexProvider } from './CodexProvider';
 
 export class ProviderManager {
   private adapters: Record<ProviderId, ProviderAdapter>;
@@ -63,15 +62,16 @@ export class ProviderManager {
     private analytics: AnalyticsEngine,
     private notifications: NotificationManager,
     customAdapters?: Partial<Record<ProviderId, ProviderAdapter>>,
-    chatStore?: ChatStore
+    chatStore?: ChatStore,
+    registry?: ProviderRegistry
   ) {
     this.chat = chatStore ?? new ChatStore(db, vault);
-    this.adapters = {
-      claude: customAdapters?.claude ?? new ClaudeProvider(),
-      gemini: customAdapters?.gemini ?? new GeminiProvider(),
-      codex: customAdapters?.codex ?? new CodexProvider(),
-    };
+    // L-01: adapters come from the plugin registry; tests may override single adapters.
+    this.registry = registry ?? createDefaultProviderRegistry();
+    this.adapters = this.registry.createAdapters(customAdapters);
   }
+
+  public readonly registry: ProviderRegistry;
 
   private toPublicConfig(row: StoredProviderRow): ProviderConnectionConfig {
     return {
@@ -155,18 +155,22 @@ export class ProviderManager {
 
   public getAllConfigs(): Record<ProviderId, ProviderConnectionConfig> {
     const rows = this.db.getAllProviderRows();
-    return {
-      claude: this.toPublicConfig(rows.claude),
-      gemini: this.toPublicConfig(rows.gemini),
-      codex: this.toPublicConfig(rows.codex),
-    };
+    return mapProviders((id) => this.toPublicConfig(rows[id]));
   }
 
   public async saveConnection(
     rawInput: ProviderCredentialsInput
   ): Promise<{ success: boolean; config: ProviderConnectionConfig; message: string }> {
-    const input = providerCredentialsInputSchema.parse(rawInput);
-    const current = this.db.getProviderRow(input.providerId);
+    const base = providerCredentialsInputSchema.parse(rawInput);
+    const current = this.db.getProviderRow(base.providerId);
+
+    // L-01: each provider's plugin narrows what it accepts (auth modes, secrets, ids, schedules).
+    const checked = this.registry.parseCredentials(base);
+    if (!checked.success) {
+      logger.warn('Providers', `Rejected connection settings for ${base.providerId}: ${checked.message}`);
+      return { success: false, config: this.toPublicConfig(current), message: checked.message };
+    }
+    const input = checked.data;
 
     // SEC-03: refuse to store keys when OS credential protection (DPAPI) is unavailable.
     const hasNewSecret = Boolean(input.apiKey) || Boolean(input.adminKey);
@@ -373,8 +377,7 @@ export class ProviderManager {
   }
 
   public async syncAllConnected(force = false): Promise<DashboardSnapshot> {
-    const ids: ProviderId[] = ['claude', 'gemini', 'codex'];
-    await Promise.all(ids.map((id) => this.testAndSyncProvider(id, force)));
+    await Promise.all(PROVIDER_IDS.map((id) => this.testAndSyncProvider(id, force)));
     const snapshot = this.analytics.buildDashboardSnapshot();
     return this.evaluateAndAttachNotifications(snapshot);
   }

@@ -9,11 +9,12 @@ import type {
 } from '@shared/types';
 import type { MessageKey } from '@shared/i18n';
 import { I18nProvider, useI18n } from '@renderer/shared/i18n';
+import { PROVIDER_IDS } from '@shared/providerRegistry';
 import { applyThemeClasses, useReducedMotion } from '@renderer/shared/accessibility';
 import { useChatStream } from '@renderer/shared/useChatStream';
 import { MessageBubble } from '@renderer/dashboard/components/QuickChatTab';
 
-const PROVIDERS: ProviderId[] = ['claude', 'gemini', 'codex'];
+const PROVIDERS = PROVIDER_IDS;
 
 /** N-08: compact chat bubble opened by the global hotkey (and N-09 clipboard quick actions). */
 export const BubbleApp: React.FC = () => {

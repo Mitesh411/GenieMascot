@@ -14,6 +14,7 @@ import type {
 } from '@shared/types';
 import { findModelPricing, PRICING_AS_OF, PRICING_TABLE_VERSION } from '@shared/pricing';
 import { DEFAULT_BUDGETS } from '@shared/defaults';
+import { PROVIDER_IDS, getProviderManifest, isProviderId } from '@shared/providerRegistry';
 import type { DatabaseService, StoredProviderRow } from '@main/database/DatabaseService';
 import type { CredentialVault } from '@main/security/CredentialVault';
 import {
@@ -22,13 +23,8 @@ import {
   formatShortDayLabel,
 } from './ResetSchedule';
 
-const DISPLAY_NAMES: Record<ProviderId, string> = {
-  claude: 'Anthropic Claude',
-  gemini: 'Google Gemini',
-  codex: 'OpenAI Codex',
-};
-
-const PROVIDER_IDS: ProviderId[] = ['claude', 'gemini', 'codex'];
+const displayName = (id: ProviderId): string => getProviderManifest(id).displayName;
+const tokensKey = (id: ProviderId) => `${id}Tokens` as const;
 
 const FORECAST_TARGETS = [90, 100];
 const FORECAST_MIN_ELAPSED_MS = 15 * 60 * 1000;
@@ -338,7 +334,7 @@ export class AnalyticsEngine {
 
     return {
       providerId: row.providerId,
-      displayName: DISPLAY_NAMES[row.providerId],
+      displayName: displayName(row.providerId),
       status: row.status,
       healthLatencyMs: row.healthLatencyMs,
       lastSyncAt: row.lastSyncAt,
@@ -413,7 +409,7 @@ export class AnalyticsEngine {
           : 'local_estimated';
       providers[id] = {
         providerId: id,
-        name: DISPLAY_NAMES[id],
+        name: displayName(id),
         requests,
         tokens,
         estimatedCostUsd: cost,
@@ -459,38 +455,29 @@ export class AnalyticsEngine {
       d.setHours(0, 0, 0, 0);
       d.setDate(d.getDate() - i);
       const key = formatLocalDateKey(d);
-      map.set(key, {
+      const point = {
         date: key,
         label: formatShortDayLabel(d),
-        claude: 0,
-        gemini: 0,
-        codex: 0,
         total: 0,
-        claudeTokens: 0,
-        geminiTokens: 0,
-        codexTokens: 0,
         totalTokens: 0,
         verifiedCount: 0,
         estimatedCount: 0,
-      });
+      } as DailyHistoryPoint;
+      for (const id of PROVIDER_IDS) {
+        point[id] = 0;
+        point[tokensKey(id)] = 0;
+      }
+      map.set(key, point);
     }
 
     for (const rec of records) {
       const recDate = new Date(rec.recordedAt);
       const key = formatLocalDateKey(recDate);
       const point = map.get(key);
-      if (!point) continue;
+      if (!point || !isProviderId(rec.providerId)) continue;
 
-      if (rec.providerId === 'claude') {
-        point.claude += rec.requestsCount;
-        point.claudeTokens += rec.totalTokens;
-      } else if (rec.providerId === 'gemini') {
-        point.gemini += rec.requestsCount;
-        point.geminiTokens += rec.totalTokens;
-      } else {
-        point.codex += rec.requestsCount;
-        point.codexTokens += rec.totalTokens;
-      }
+      point[rec.providerId] += rec.requestsCount;
+      point[tokensKey(rec.providerId)] += rec.totalTokens;
       point.total += rec.requestsCount;
       point.totalTokens += rec.totalTokens;
       if (rec.provenance === 'verified_provider') {
@@ -563,7 +550,7 @@ export class AnalyticsEngine {
             : 0;
       return {
         providerId: id,
-        name: DISPLAY_NAMES[id],
+        name: displayName(id),
         requests: reqs,
         tokens: toks,
         costUsd: cost,

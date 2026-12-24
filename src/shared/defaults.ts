@@ -1,5 +1,6 @@
 import type { AppSettings, ContextAwarenessPreferences, ProviderBudget, ProviderId } from './types';
 import { DEFAULT_GLOBAL_HOTKEY } from './hotkey';
+import { mapProviders } from './providerRegistry';
 
 export const DEFAULT_PROVIDER_BUDGET: ProviderBudget = {
   monthlyUsd: null,
@@ -7,11 +8,9 @@ export const DEFAULT_PROVIDER_BUDGET: ProviderBudget = {
   blockQuickChatWhenExceeded: false,
 };
 
-export const DEFAULT_BUDGETS: Record<ProviderId, ProviderBudget> = {
-  claude: { ...DEFAULT_PROVIDER_BUDGET },
-  gemini: { ...DEFAULT_PROVIDER_BUDGET },
-  codex: { ...DEFAULT_PROVIDER_BUDGET },
-};
+export const DEFAULT_BUDGETS: Record<ProviderId, ProviderBudget> = mapProviders(() => ({
+  ...DEFAULT_PROVIDER_BUDGET,
+}));
 
 export const DEFAULT_CONTEXT_AWARENESS: ContextAwarenessPreferences = {
   hideInFullscreen: true,

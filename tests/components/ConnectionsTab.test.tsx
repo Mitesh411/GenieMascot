@@ -44,6 +44,39 @@ describe('ConnectionsTab', () => {
     expect(refreshed).toBe(1);
   });
 
+  it('offers only the auth modes and fields the provider manifest declares (L-01)', async () => {
+    const user = userEvent.setup();
+    renderWithI18n(<ConnectionsTab configs={makeConfigs()} encryptionStatus={vault} isDark onRefresh={async () => undefined} />);
+    const modes = () =>
+      Array.from((screen.getByLabelText('Official Authentication Mode') as HTMLSelectElement).options).map((o) => o.value);
+
+    expect(modes()).toEqual(['api_key', 'admin_api_key']);
+    expect(screen.queryByLabelText('OpenAI Organization ID (Optional)')).toBeNull();
+
+    await user.click(screen.getByRole('radio', { name: /Google Gemini/ }));
+    expect(modes()).toEqual(['api_key', 'google_oauth_monitoring']);
+    expect(screen.queryByLabelText('Google Cloud Project ID')).toBeNull();
+    await user.selectOptions(screen.getByLabelText('Official Authentication Mode'), 'google_oauth_monitoring');
+    expect(screen.getByLabelText('Google Cloud Project ID')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('radio', { name: /OpenAI Codex/ }));
+    expect(screen.getByLabelText('OpenAI Organization ID (Optional)')).toBeInTheDocument();
+  });
+
+  it('does not send an admin key typed before switching back to a plain API key (L-01)', async () => {
+    const user = userEvent.setup();
+    renderWithI18n(<ConnectionsTab configs={makeConfigs()} encryptionStatus={vault} isDark onRefresh={async () => undefined} />);
+    await user.selectOptions(screen.getByLabelText('Official Authentication Mode'), 'admin_api_key');
+    await user.type(screen.getByLabelText('Official Admin API Key (Org Usage Reports)'), 'sk-ant-admin-typed');
+    await user.selectOptions(screen.getByLabelText('Official Authentication Mode'), 'api_key');
+    await user.click(screen.getByRole('button', { name: 'Save & Connect' }));
+
+    await waitFor(() => expect(api.saveProviderConnection).toHaveBeenCalledTimes(1));
+    const payload = api.saveProviderConnection.mock.calls[0][0];
+    expect(payload.authMethod).toBe('api_key');
+    expect(payload.adminKey).toBeUndefined();
+  });
+
   it('keeps unsaved edits when background polling hands in a new configs object (BUG-03)', async () => {
     const user = userEvent.setup();
     const props = { encryptionStatus: vault, isDark: true, onRefresh: async () => undefined };

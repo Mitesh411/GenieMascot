@@ -12,6 +12,7 @@ import type {
 } from '@shared/types';
 import type { SettingsManager } from '@main/settings/SettingsManager';
 import { logger } from '@main/security/Logger';
+import { allProviderExternalHosts } from '@shared/providerRegistry';
 import {
   resolveSafeMascotPlacement,
   type DisplayWorkArea,
@@ -58,14 +59,8 @@ export function computeBubblePlacement(
   return { x: clampX(x), y: clampY(y) };
 }
 
-const ALLOWED_EXTERNAL_HOSTS = new Set([
-  'console.anthropic.com',
-  'docs.anthropic.com',
-  'aistudio.google.com',
-  'ai.google.dev',
-  'platform.openai.com',
-  'openai.com',
-]);
+// L-01: the allowlist is the union of every provider manifest's `externalHosts`.
+const ALLOWED_EXTERNAL_HOSTS = new Set(allProviderExternalHosts());
 
 export class WindowManager {
   public mascotWindow: BrowserWindow | null = null;

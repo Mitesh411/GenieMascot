@@ -1,6 +1,8 @@
 import type { ModelCatalog } from './modelCatalog';
+import type { ProviderId } from './providerRegistry';
 
-export type ProviderId = 'claude' | 'gemini' | 'codex';
+/** L-01: derived from the provider registry (`src/shared/providerRegistry.ts`), not hand-written. */
+export type { ProviderId };
 
 export type DataProvenance =
   | 'verified_provider'
@@ -255,20 +257,19 @@ export interface MonthlyRollup {
   totalUnpricedTokens: number;
 }
 
-export interface DailyHistoryPoint {
+/** L-01: one request count (`<id>`) and one token count (`<id>Tokens`) per registered provider. */
+export type DailyHistoryProviderFields = { [K in ProviderId]: number } & {
+  [K in ProviderId as `${K}Tokens`]: number;
+};
+
+export type DailyHistoryPoint = DailyHistoryProviderFields & {
   date: string; // YYYY-MM-DD in local timezone
   label: string;
-  claude: number;
-  gemini: number;
-  codex: number;
   total: number;
-  claudeTokens: number;
-  geminiTokens: number;
-  codexTokens: number;
   totalTokens: number;
   verifiedCount: number;
   estimatedCount: number;
-}
+};
 
 export interface WeeklyAnalyticsReport {
   weekStartIso: string;

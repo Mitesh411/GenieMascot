@@ -8,17 +8,14 @@ import type { DatabaseService } from '@main/database/DatabaseService';
 import type { SettingsManager } from '@main/settings/SettingsManager';
 import { computeResetWindow } from '@main/analytics/ResetSchedule';
 import { translate, type MessageKey, type TranslateVars } from '@shared/i18n';
+import { PROVIDER_IDS, getProviderManifest } from '@shared/providerRegistry';
 
 export interface NotificationTransport {
   showNativeToast(title: string, body: string): void;
   notifyMascot(event: MascotEventPayload): void;
 }
 
-const PROVIDER_SHORT_NAME: Record<ProviderId, string> = {
-  claude: 'Claude',
-  gemini: 'Gemini',
-  codex: 'Codex',
-};
+const shortName = (id: ProviderId): string => getProviderManifest(id).shortName;
 
 export class NotificationManager {
   private lastWindowKeys = new Map<ProviderId, string>();
@@ -40,12 +37,12 @@ export class NotificationManager {
     if (!prefs.enabled) return [];
 
     const emitted: NotificationRecord[] = [];
-    const providerIds: ProviderId[] = ['claude', 'gemini', 'codex'];
+    const providerIds = PROVIDER_IDS;
 
     for (const id of providerIds) {
       const p = snapshot.providers[id];
       const row = this.db.getProviderRow(id);
-      const name = PROVIDER_SHORT_NAME[id];
+      const name = shortName(id);
 
       // 1. Check quota window renewal transition
       const activeWin = computeResetWindow(
@@ -174,7 +171,7 @@ export class NotificationManager {
     if (snapshot.monthly && budgetThresholds.length > 0) {
       for (const id of providerIds) {
         const m = snapshot.monthly.providers[id];
-        const name = PROVIDER_SHORT_NAME[id];
+        const name = shortName(id);
         const checks: Array<{ kind: 'usd' | 'tokens'; pct: number | null; key: MessageKey }> = [
           { kind: 'usd', pct: m.usdPercentage, key: 'notify.budget.usd' },
           { kind: 'tokens', pct: m.tokensPercentage, key: 'notify.budget.tokens' },

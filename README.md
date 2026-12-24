@@ -50,6 +50,8 @@ Every metric and chart displays an explicit provenance badge:
 
 Click any badge, or the **Why?** link next to every "Unavailable" state, to open the **data honesty legend**. The first time a badge type appears, a short explainer says what it means.
 
+**Provider plugin architecture:** each provider is a plugin: a manifest in `src/shared/providerRegistry.ts` (auth modes, usage capabilities, reset schedule, allowed hosts) plus an adapter and its Zod schemas, registered and validated at startup. The Connections form shows exactly the auth modes and fields a provider declares, and rejects settings it does not support. Adding a provider (for example the planned Azure OpenAI, Bedrock, Mistral or local-model adapters) means adding one manifest, one adapter and one plugin entry; see *Adding a Provider* in [`Agents.md`](Agents.md).
+
 **Live model catalog:** the Quick Chat model picker is filled from each provider's official Models API (cached locally) and falls back to a current default list, so new installs never start on a retired model.
 
 ---
@@ -104,7 +106,7 @@ Electron 45 Main Process (Node.js)
 ├── ContextAwareness                     (Full-screen / presentation / quiet-time detection + DND schedule)
 ├── PollingController                    (Background Sync + OS Sleep/Resume + Clock-Jump Detection)
 ├── AutoUpdateManager                    (electron-updater Stable/Beta Channels + What's New)
-├── ProviderManager                      (Claude, Gemini, Codex Official Adapters + Retry/Backoff)
+├── ProviderRegistry + ProviderManager   (Plugin registry: manifest + adapter + Zod schemas per provider; Claude, Gemini, Codex official adapters + Retry/Backoff)
 ├── AnalyticsEngine + ResetSchedule      (Local-TZ Windows, Daily/Weekly Reports, Provenance)
 ├── NotificationManager                  (Windows Toasts + Genie Alert Reactions + Deduplication)
 ├── DatabaseService + SettingsManager    (sql.js SQLite3 + PRAGMA user_version migrations + Debounced Async Flush + Recovery)
@@ -178,7 +180,7 @@ Generated Windows packages in `release/`:
 | [`ROADMAP.md`](ROADMAP.md) | 2027 product roadmap (Now / Next / Later), release blockers, and progress tracking |
 | [`docs/CODE_SIGNING.md`](docs/CODE_SIGNING.md) | Windows Authenticode code signing setup (Azure Trusted Signing & EV/PFX) and verification guide |
 | [`INSTALL.md`](INSTALL.md) | End-user installation, provider onboarding, and source build guide |
-| [`TESTING.md`](TESTING.md) | Automated Vitest suite overview (<!-- doc-metrics:tests -->170 tests across 14 suites<!-- /doc-metrics:tests -->, generated from CI) and manual Windows desktop verification checklist |
+| [`TESTING.md`](TESTING.md) | Automated Vitest suite overview (<!-- doc-metrics:tests -->182 tests across 15 suites<!-- /doc-metrics:tests -->, generated from CI) and manual Windows desktop verification checklist |
 | [`TESTCASE_STATUS_REPORT.md`](TESTCASE_STATUS_REPORT.md) | Sr. SDET verification report for 20 critical edge cases (`TC-01`–`TC-20`, 20/20 passing) |
 | [`CODE_REVIEW_AUDIT_REPORT.md`](CODE_REVIEW_AUDIT_REPORT.md) | Independent Senior Architect code review, security audit, performance review & P0–P3 remediation status |
 
@@ -205,7 +207,7 @@ Generated Windows packages in `release/`:
 │   └── doc-metrics.mjs              # Writes test counts from the Vitest report into the docs (--check in CI)
 ├── src/
 │   ├── shared/                      # Types, Zod 4 schemas, strict CSP, release notes, i18n + locales/ (en, es, fr, de, ja, hi),
-│   │                                #   defaults, pricing table, model catalog, digest builder, hotkey & quick-action helpers, sql.js typings
+│   │                                #   defaults, provider registry (manifests), pricing table, model catalog, digest builder, hotkey & quick-action helpers, sql.js typings
 │   ├── preload/                     # Sandboxed contextBridge IPC API (window.genieAPI)
 │   ├── main/
 │   │   ├── index.ts                 # Electron bootstrap, sender-checked IPC handlers, CSP header, powerMonitor, crash guards
@@ -218,7 +220,7 @@ Generated Windows packages in `release/`:
 │   │   ├── settings/                # Persistent user preferences manager with in-place reload()
 │   │   ├── scheduler/               # PollingController (sleep/resume & clock-jump detection)
 │   │   ├── updater/                 # AutoUpdateManager (Stable/Beta channels, signed feeds, What's New)
-│   │   ├── providers/               # Claude, Gemini, Codex official adapters (shared handleJsonResponse) + ProviderManager
+│   │   ├── providers/               # Plugin registry (ProviderRegistry, plugins.ts), Claude, Gemini, Codex official adapters (shared handleJsonResponse) + ProviderManager
 │   │   ├── analytics/               # Timezone ResetSchedule, Daily/Weekly/Monthly AnalyticsEngine (forecast, budgets), DigestExporter
 │   │   ├── notifications/           # Smart threshold, budget, renewal & error NotificationManager
 │   │   └── windows/                 # ScreenBoundsHelper, WindowManager (mascot, dashboard, chat bubble), System Tray & Menu
@@ -240,6 +242,7 @@ Generated Windows packages in `release/`:
     ├── release-blockers.test.ts     # R-01–R-05: vault fail-closed, newest chat history, IPC sender & payload checks, log redaction, Quick Chat auth expiry
     ├── roadmap-features.test.ts     # R-11/R-14, N-01–N-05: pricing, model catalog, rolling reset, forecast, budgets, digest, doc metrics
     ├── n06-n16-features.test.ts     # N-06–N-16: migrations, ChatStore, SSE streaming, hotkey, quick actions, context awareness, helpers
+    ├── provider-registry.test.ts    # L-01: provider manifests, plugin registry, per-provider credential schemas
     ├── i18n.test.ts                 # N-12 / BUG-05: key, placeholder and translation parity for all six languages
     ├── components/                  # N-17: React Testing Library tests for ConnectionsTab, QuickChatTab, SettingsTab
     └── e2e/smoke.spec.ts            # N-17: Playwright-Electron smoke test (click-through, tray, DPAPI round trip, onboarding)

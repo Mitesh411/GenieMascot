@@ -83,16 +83,12 @@ import { SpeechPulse } from '@main/chat/SpeechPulse';
 import { MigrationError, NewerSchemaError } from '@main/database/migrations';
 import { VaultUnavailableError } from '@main/security/CredentialVault';
 import { GlobalHotkeyManager } from '@main/hotkey/GlobalHotkeyManager';
+import { getProviderManifest } from '@shared/providerRegistry';
 import {
   decideGenieVisibility,
   NotificationStateMonitor,
 } from '@main/context/ContextAwareness';
 
-const PROVIDER_LABELS: Record<ProviderId, string> = {
-  claude: 'Anthropic Claude',
-  gemini: 'Google Gemini',
-  codex: 'OpenAI Codex',
-};
 const RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const CONTEXT_RECHECK_MS = 30 * 1000;
 
@@ -750,7 +746,7 @@ function registerIpcHandlers(): void {
     const conversationId = conversationIdArgSchema.parse(rawConv);
     const conv = chatStore.getConversation(conversationId);
     if (!conv) return { success: false, error: 'Conversation not found.' };
-    const markdown = chatStore.exportMarkdown(conversationId, PROVIDER_LABELS[conv.providerId]);
+    const markdown = chatStore.exportMarkdown(conversationId, getProviderManifest(conv.providerId).displayName);
     if (markdown === null) return { success: false, error: 'Conversation not found.' };
     const safeName = conv.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'conversation';
     const parent = windowManager.dashboardWindow ?? windowManager.bubbleWindow ?? undefined;

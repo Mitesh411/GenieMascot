@@ -151,7 +151,7 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 ### Epic 3.1 — Provider platform
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| L-01 | **Provider plugin architecture:** replace the closed `ProviderId` union with a registry of adapters, each with a manifest (auth modes, usage capabilities, reset schedule, Zod schemas) | New providers ship in days, not weeks | L |
+| ~~L-01~~ ✅ **FIXED** | ~~**Provider plugin architecture:** replace the closed `ProviderId` union with a registry of adapters, each with a manifest (auth modes, usage capabilities, reset schedule, Zod schemas)~~ | ~~New providers ship in days, not weeks~~ | ~~L~~ |
 | L-02 | **New adapters** in priority order: Azure OpenAI, AWS Bedrock, Mistral, xAI, OpenRouter, and **local models via Ollama/LM Studio** (no quota, but local token stats) | Broader market; local-model users are a growing group | M each |
 | L-03 | **Multiple profiles and keys per provider** (e.g. Personal and Work org), with a per-profile dashboard and a combined view | Matches how professionals actually work | L |
 | L-04 | **Provider status awareness** from official public status pages: the Genie reacts to incidents and alerts are paused during an outage | Explains failures before users blame the app | M |
@@ -188,7 +188,7 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 | 4 | R-06 CI | Team | High | High | M | Makes everything after it cheaper |
 | 5 | ~~N-01~~ ✅ / ~~N-02~~ ✅ Spend + forecast | Paid-API users | High | Medium | M | The most valuable metric we don't show yet |
 | 6 | ~~N-06~~ ✅ / ~~N-08~~ ✅ Streaming + hotkey | Chat users | Medium-High | Medium | S–M | Biggest boost to daily use |
-| 7 | L-01 Provider plugins | Future growth | High | Medium | L | Needed before L-02 and L-03 |
+| 7 | ~~L-01~~ ✅ Provider plugins | Future growth | High | Medium | L | Needed before L-02 and L-03 |
 
 ---
 
@@ -248,3 +248,4 @@ Supporting metrics: activation (provider connected in the first session), sync s
 4. ~~Prototype R-11 (live model catalog) and remove the outdated defaults from `ConnectionsTab.tsx`.~~ ✅ **FIXED** *(Shipped together with R-12–R-14 and N-01–N-05 on 2026-12-24; regression tests in `tests/roadmap-features.test.ts`. R-12 and R-13 are React UI; the Playwright smoke test (N-17) checks the onboarding dialog on first run.)*
 5. Review this roadmap with stakeholders and answer the open questions in §12 by the end of January 2027.
 6. ~~Ship Epic 2.2 and Epic 2.3 (N-06 to N-17).~~ ✅ **FIXED** *(2026-12-24: streaming, conversations, hotkey bubble, clipboard actions, chat encryption and retention, migration runner, full i18n, accessibility, context awareness, battery work, settings gaps and UI/E2E tests. Regression tests in `tests/n06-n16-features.test.ts`, `tests/i18n.test.ts`, `tests/components/` and `tests/e2e/smoke.spec.ts`.)*
+7. ~~Ship L-01, the provider plugin architecture.~~ ✅ **FIXED** *(2026-12-24: `ProviderId` is derived from the manifests in `src/shared/providerRegistry.ts`; the main-process `ProviderRegistry` pairs each manifest with its adapter, per-provider credential schema and response schemas, and validates them at startup. L-02 adapters now need a manifest, an adapter and one plugin entry; `tsc` lists every remaining per-provider table. Regression tests in `tests/provider-registry.test.ts` and `tests/components/ConnectionsTab.test.tsx`.)*

@@ -23,6 +23,7 @@ import type {
 } from '@shared/types';
 import type { MessageKey } from '@shared/i18n';
 import { useI18n } from '@renderer/shared/i18n';
+import { PROVIDER_IDS } from '@shared/providerRegistry';
 import { useChatStream } from '@renderer/shared/useChatStream';
 
 interface Props {
@@ -31,7 +32,7 @@ interface Props {
   onNavigate: (tab: DashboardTab) => void;
 }
 
-const PROVIDERS: ProviderId[] = ['claude', 'gemini', 'codex'];
+const PROVIDERS = PROVIDER_IDS;
 
 /** N-07: multiple conversations per provider, with streaming replies (N-06). */
 export const QuickChatTab: React.FC<Props> = ({ configs, isDark, onNavigate }) => {

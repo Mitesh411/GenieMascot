@@ -1,4 +1,5 @@
 import type { DashboardSnapshot, DataProvenance, ProviderId } from './types';
+import { PROVIDER_IDS } from './providerRegistry';
 
 /**
  * N-05: weekly digest model. Built from the existing weekly report only — it adds no new
@@ -74,7 +75,7 @@ export function buildWeeklyDigest(snapshot: DashboardSnapshot): WeeklyDigest {
     .sort((a, b) => (b.requests !== a.requests ? b.requests - a.requests : b.tokens - a.tokens));
   const top = ranked[0] ?? null;
 
-  const unpricedTokens = (['claude', 'gemini', 'codex'] as ProviderId[]).reduce(
+  const unpricedTokens = PROVIDER_IDS.reduce(
     (sum, id) => sum + (snapshot.providers[id]?.unpricedTokensThisWeek ?? 0),
     0
   );

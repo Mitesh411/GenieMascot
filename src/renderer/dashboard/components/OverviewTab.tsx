@@ -35,6 +35,7 @@ import {
 import { WhyLink } from './ProvenanceLegend';
 import { makeTranslator, type Translator } from '@shared/i18n';
 import { useI18n } from '@renderer/shared/i18n';
+import { PROVIDER_IDS, getProviderManifest } from '@shared/providerRegistry';
 import { summarizeSeries } from '@renderer/shared/chartA11y';
 
 const EN = makeTranslator('en');
@@ -60,27 +61,26 @@ interface Props {
   onAckNotifications: () => void;
 }
 
+// Tailwind classes stay in the renderer so the CSS build can see them; tsc requires one entry per
+// registered provider (L-01).
 const PROVIDER_ACCENTS: Record<
   ProviderId,
-  { ring: string; bar: string; iconBg: string; short: string }
+  { ring: string; bar: string; iconBg: string }
 > = {
   claude: {
     ring: 'from-amber-400/20 via-orange-500/10 to-transparent',
     bar: 'from-amber-400 to-orange-500',
     iconBg: 'bg-amber-500/20 text-amber-400 border-amber-400/30',
-    short: 'CL',
   },
   gemini: {
     ring: 'from-cyan-400/20 via-blue-500/10 to-transparent',
     bar: 'from-cyan-400 to-blue-500',
     iconBg: 'bg-cyan-500/20 text-cyan-400 border-cyan-400/30',
-    short: 'GM',
   },
   codex: {
     ring: 'from-purple-400/20 via-indigo-500/10 to-transparent',
     bar: 'from-purple-400 to-indigo-500',
     iconBg: 'bg-purple-500/20 text-purple-400 border-purple-400/30',
-    short: 'CX',
   },
 };
 
@@ -98,7 +98,7 @@ export const OverviewTab: React.FC<Props> = ({
     ? 'bg-slate-900/75 border-slate-700/60'
     : 'bg-white/90 border-slate-200 shadow-sm';
   const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
-  const providerList: ProviderId[] = ['claude', 'gemini', 'codex'];
+  const providerList = PROVIDER_IDS;
 
   const comparisonData = snapshot.weeklyReport.providerBreakdown.map((p) => ({
     name: t(`provider.${p.providerId}`),
@@ -215,7 +215,7 @@ export const OverviewTab: React.FC<Props> = ({
                       aria-hidden="true"
                       className={`w-10 h-10 rounded-xl border flex items-center justify-center font-bold text-sm ${accent.iconBg}`}
                     >
-                      {accent.short}
+                      {getProviderManifest(id).monogram}
                     </div>
                     <div>
                       <h3 className="font-semibold text-sm leading-tight">{p.displayName}</h3>

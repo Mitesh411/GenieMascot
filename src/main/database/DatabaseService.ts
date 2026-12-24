@@ -15,6 +15,7 @@ import type {
 } from '@shared/types';
 import { logger } from '@main/security/Logger';
 import { DEFAULT_MODEL, LEGACY_DEFAULT_MODELS } from '@shared/modelCatalog';
+import { PROVIDER_IDS, getProviderManifest, mapProviders } from '@shared/providerRegistry';
 import { LATEST_SCHEMA_VERSION, getUserVersion, pendingMigrations, runMigrations } from './migrations';
 
 export interface StoredConversationRow {
@@ -69,41 +70,23 @@ export interface StoredProviderRow {
   availableModelsCount: number | null;
 }
 
-const DEFAULT_PROVIDERS: Array<Omit<StoredProviderRow, 'encryptedApiKey' | 'encryptedAdminKey' | 'maskedApiKey' | 'maskedAdminKey' | 'organizationId' | 'projectId' | 'lastSyncAt' | 'lastError' | 'healthLatencyMs' | 'availableModelsCount'>> = [
-  {
-    providerId: 'claude',
-    authMethod: 'api_key',
+type DefaultProviderRow = Omit<StoredProviderRow, 'encryptedApiKey' | 'encryptedAdminKey' | 'maskedApiKey' | 'maskedAdminKey' | 'organizationId' | 'projectId' | 'lastSyncAt' | 'lastError' | 'healthLatencyMs' | 'availableModelsCount'>;
+
+/** L-01: one default row per registered provider, from its manifest (reset schedule, unit). */
+const DEFAULT_PROVIDERS: DefaultProviderRow[] = PROVIDER_IDS.map((id) => {
+  const manifest = getProviderManifest(id);
+  return {
+    providerId: id,
+    authMethod: manifest.authModes[0].method,
     status: 'disconnected',
-    model: DEFAULT_MODEL.claude,
+    model: DEFAULT_MODEL[id],
     customDailyLimit: null,
     customWeeklyLimit: null,
-    quotaUnit: 'requests',
-    resetScheduleType: 'provider_header',
+    quotaUnit: manifest.defaultQuotaUnit,
+    resetScheduleType: manifest.resetSchedule.default,
     resetHour: 0,
-  },
-  {
-    providerId: 'gemini',
-    authMethod: 'api_key',
-    status: 'disconnected',
-    model: DEFAULT_MODEL.gemini,
-    customDailyLimit: null,
-    customWeeklyLimit: null,
-    quotaUnit: 'requests',
-    resetScheduleType: 'daily_pacific', // Gemini AI Studio RPD resets at midnight Pacific Time
-    resetHour: 0,
-  },
-  {
-    providerId: 'codex',
-    authMethod: 'api_key',
-    status: 'disconnected',
-    model: DEFAULT_MODEL.codex,
-    customDailyLimit: null,
-    customWeeklyLimit: null,
-    quotaUnit: 'requests',
-    resetScheduleType: 'provider_header',
-    resetHour: 0,
-  },
-];
+  };
+});
 
 export class DatabaseService {
   private sql: SqlJsStatic | null = null;
@@ -439,11 +422,7 @@ export class DatabaseService {
   }
 
   public getAllProviderRows(): Record<ProviderId, StoredProviderRow> {
-    return {
-      claude: this.getProviderRow('claude'),
-      gemini: this.getProviderRow('gemini'),
-      codex: this.getProviderRow('codex'),
-    };
+    return mapProviders((id) => this.getProviderRow(id));
   }
 
   public upsertProviderRow(row: StoredProviderRow): void {

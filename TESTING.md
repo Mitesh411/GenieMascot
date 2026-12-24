@@ -2,7 +2,7 @@
 
 ## 1. Automated Test Suite (Vitest)
 
-Run the full automated test suite (currently <!-- doc-metrics:tests -->170 tests across 14 suites<!-- /doc-metrics:tests -->):
+Run the full automated test suite (currently <!-- doc-metrics:tests -->182 tests across 15 suites<!-- /doc-metrics:tests -->):
 
 ```powershell
 npm.cmd test
@@ -35,6 +35,7 @@ The count above is generated from a real Vitest run by `npm.cmd run docs:metrics
 | `tests/release-blockers.test.ts` | Release blockers R-01–R-05 | Vault fails closed, newest-N chat history, IPC sender allowlist & payload schemas, log redaction, Quick Chat auth expiry. |
 | `tests/roadmap-features.test.ts` | R-11, R-14, N-01–N-05 | Pricing table matching, long-context & scheduled rates, "Unknown pricing"; chat-model filtering, live catalog cache & legacy-default migration; rolling-24h reset from oldest usage; burn-rate forecast; monthly roll-up, budget alerts & Quick Chat cap; weekly digest & escaped HTML export; onboarding/explainer settings; doc-metrics generator. |
 | `tests/n06-n16-features.test.ts` | N-06–N-16 | `PRAGMA user_version` migrations (from a populated older schema, backup, newer-schema refusal); ChatStore conversations, search, Markdown export, DPAPI encryption at rest and retention (usage kept ≥ 62 days); SSE parsing (including a `\r\n` split across chunks) and streaming for all three providers; speech pulse; hotkey normalizing and in-use reporting; bubble placement; clipboard quick-action prompts; context awareness and DND schedule; particle frame budget; accessibility and chart-summary helpers; custom threshold parsing. |
+| `tests/provider-registry.test.ts` | L-01 provider plugins | Built-in manifests valid and `ProviderId` derived from them; inconsistent manifests rejected (bad id, non-https or unlisted console host, admin mode without an Admin Usage API, `api_key` claiming verified usage, header reset without rate-limit headers, duplicates); registry refuses mismatched adapters, duplicate or foreign manifests and missing response schemas; per-provider credential schemas; `saveConnection` rejects unsupported settings and stores nothing; seeded rows, budgets, hosts, quick-action order and history fields derived from the registry. |
 | `tests/i18n.test.ts` | N-12 / BUG-05 | Same keys and `{placeholders}` in all six languages, no empty values, languages really translated, and every static `t()` / `tr()` key exists in `en.ts`. |
 | `tests/components/*.test.tsx` | N-17 (React Testing Library) | `ConnectionsTab` (save, keeps unsaved edits across background refreshes, Test/Disconnect only with a stored key, vault-unavailable alert, UI language), `QuickChatTab` (opens the latest conversation, streams a reply with its request id, search, rename/export/delete, asks to connect when no key is stored), `SettingsTab` (custom threshold validation, chat encryption through its own channel and when the vault is unavailable, retention, menu deep links, database-reset confirmation, hotkey status). |
 | `tests/providers-notifications.test.ts` | Official Provider Adapters & Smart Notifications | Gemini `x-goog-api-key` header (never leaked in URL query string); Anthropic Admin Usage API verified records; OpenAI Codex rate-limit header extraction & Go duration reset parsing; 75% daily threshold alerting, per-window deduplication, and quota renewal notifications. |

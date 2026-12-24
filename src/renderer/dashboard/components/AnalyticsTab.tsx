@@ -4,6 +4,7 @@ import { Download, Calendar, TrendingUp, Award, PlusCircle, Clock, Sparkles, Wal
 import type { DashboardSnapshot, ManualUsageEntryInput, ProviderId } from '@shared/types';
 import { formatLocalResetTime, formatNumber, formatUsd, ProvenanceBadge } from './SharedBadges';
 import { useI18n } from '@renderer/shared/i18n';
+import { PROVIDER_IDS, getProviderManifest } from '@shared/providerRegistry';
 import { nextTabIndex } from '@renderer/shared/accessibility';
 import { summarizeSeries } from '@renderer/shared/chartA11y';
 
@@ -17,7 +18,7 @@ interface Props {
 }
 
 type SubView = 'daily' | 'weekly' | 'monthly' | 'history';
-const PROVIDERS: ProviderId[] = ['claude', 'gemini', 'codex'];
+const PROVIDERS = PROVIDER_IDS;
 
 export const AnalyticsTab: React.FC<Props> = ({ snapshot, mode, isDark, onLogManual, onExport, onOpenDigest }) => {
   const { t, locale } = useI18n();
@@ -342,9 +343,16 @@ export const AnalyticsTab: React.FC<Props> = ({ snapshot, mode, isDark, onLogMan
                   <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} allowDecimals={false} />
                   <Tooltip contentStyle={tooltipStyle} />
                   <Legend wrapperStyle={{ fontSize: 11 }} />
-                  <Bar dataKey="claude" name={t('provider.claude')} stackId="a" fill="#f59e0b" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="gemini" name={t('provider.gemini')} stackId="a" fill="#22d3ee" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="codex" name={t('provider.codex')} stackId="a" fill="#a855f7" radius={[4, 4, 0, 0]} />
+                  {PROVIDERS.map((id, i) => (
+                    <Bar
+                      key={id}
+                      dataKey={id}
+                      name={t(`provider.${id}`)}
+                      stackId="a"
+                      fill={getProviderManifest(id).chartColor}
+                      radius={i === PROVIDERS.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                    />
+                  ))}
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -529,9 +537,16 @@ export const AnalyticsTab: React.FC<Props> = ({ snapshot, mode, isDark, onLogMan
                 <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} allowDecimals={false} />
                 <Tooltip contentStyle={tooltipStyle} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar dataKey="claude" name={t('provider.claude')} stackId="h" fill="#f59e0b" />
-                <Bar dataKey="gemini" name={t('provider.gemini')} stackId="h" fill="#22d3ee" />
-                <Bar dataKey="codex" name={t('provider.codex')} stackId="h" fill="#a855f7" radius={[4, 4, 0, 0]} />
+                {PROVIDERS.map((id, i) => (
+                  <Bar
+                    key={id}
+                    dataKey={id}
+                    name={t(`provider.${id}`)}
+                    stackId="h"
+                    fill={getProviderManifest(id).chartColor}
+                    radius={i === PROVIDERS.length - 1 ? [4, 4, 0, 0] : undefined}
+                  />
+                ))}
               </BarChart>
             </ResponsiveContainer>
           </div>

@@ -15,6 +15,7 @@ import {
 import type { AppSettings, ProviderId } from '@shared/types';
 import type { MessageKey } from '@shared/i18n';
 import { useI18n } from '@renderer/shared/i18n';
+import { PROVIDER_MANIFESTS, getProviderManifest } from '@shared/providerRegistry';
 import { useDialogFocus } from '@renderer/shared/accessibility';
 
 /**
@@ -22,11 +23,8 @@ import { useDialogFocus } from '@renderer/shared/accessibility';
  * pick daily alert thresholds → learn the gestures. Skip or Finish both mark onboarding done.
  */
 
-const PROVIDERS: Array<{ id: ProviderId; keyHint: string; keyUrl: string }> = [
-  { id: 'claude', keyHint: 'sk-ant-…', keyUrl: 'https://console.anthropic.com/settings/keys' },
-  { id: 'gemini', keyHint: 'AIza…', keyUrl: 'https://aistudio.google.com/app/apikey' },
-  { id: 'codex', keyHint: 'sk-…', keyUrl: 'https://platform.openai.com/api-keys' },
-];
+/** L-01: providers, key hints and key pages come from the provider registry. */
+const PROVIDERS = PROVIDER_MANIFESTS;
 
 const THRESHOLD_OPTIONS = [50, 75, 90, 100];
 
@@ -181,13 +179,13 @@ export const OnboardingWizard: React.FC<{
                 spellCheck={false}
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder={PROVIDERS.find((p) => p.id === providerId)?.keyHint}
+                placeholder={getProviderManifest(providerId).keyHint}
                 className={`mt-1 w-full px-3 py-2 rounded-xl border text-xs ${field}`}
               />
             </label>
             <button
               type="button"
-              onClick={() => void window.genieAPI.openExternalUrl(PROVIDERS.find((p) => p.id === providerId)!.keyUrl)}
+              onClick={() => void window.genieAPI.openExternalUrl(getProviderManifest(providerId).consoleUrl)}
               className="text-[11px] text-cyan-400 hover:underline"
             >
               {t('onboarding.connect.whereKey')}
