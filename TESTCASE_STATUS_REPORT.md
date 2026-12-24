@@ -3,7 +3,8 @@
 **Report Date:** 2026-12-16  
 **Prepared By:** Sr. S.D.E.T. (Automated & Static Verification)  
 **Target Build:** `AI Genie Mascot v1.0.0` (Windows x64 — Electron 33.4.11, React 18, TypeScript 5.7, SQLite3 `sql.js`)  
-**Test Suite:** `vitest run` (`4 test files`, `31 total automated tests`, including dedicated `tests/edge-cases.test.ts` covering `TC-01`–`TC-20`)
+**Test Suite:** `vitest run` (`4 test files`, `31 total automated tests`, including dedicated `tests/edge-cases.test.ts` covering `TC-01`–`TC-20`)  
+**Current Suite (generated):** <!-- doc-metrics:tests -->182 tests across 15 suites<!-- /doc-metrics:tests -->, <!-- doc-metrics:pass-rate -->182 / 182<!-- /doc-metrics:pass-rate --> passing. *The 31-test figures below are the snapshot verified on the report date; later suites added tests without changing the 20 edge cases.*
 
 ---
 

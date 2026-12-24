@@ -1,35 +1,10 @@
-import type { AppSettings } from '@shared/types';
+import type { AppSettings, ProviderBudget, ProviderId } from '@shared/types';
+import { DEFAULT_SETTINGS } from '@shared/defaults';
+import { mapProviders } from '@shared/providerRegistry';
 import { partialAppSettingsSchema } from '@shared/schemas';
 import type { DatabaseService } from '@main/database/DatabaseService';
 
-export const DEFAULT_SETTINGS: AppSettings = {
-  genieSize: 'medium',
-  geniePosition: null,
-  genieAppearance: 'celestial_sapphire',
-  animationSpeed: 1.0,
-  animationsPaused: false,
-  soundEffects: true,
-  theme: 'dark',
-  launchAtStartup: false,
-  alwaysOnTop: true,
-  transparency: 1.0,
-  language: 'en',
-  refreshIntervalMinutes: 15,
-  notifications: {
-    enabled: true,
-    dailyThresholds: [50, 75, 90, 100],
-    weeklyThresholds: [75, 90],
-    notifyQuotaRenewal: true,
-    notifyConnectionIssues: true,
-    notifyWeeklyReport: true,
-    showGenieBubble: true,
-    showWindowsToast: true,
-  },
-  mascotMinimized: false,
-  updateChannel: 'stable',
-  autoCheckUpdates: true,
-  lastSeenVersion: null,
-};
+export { DEFAULT_SETTINGS };
 
 const SETTINGS_KEY = 'user_app_settings_v1';
 
@@ -56,6 +31,10 @@ export class SettingsManager {
   }
 
   private mergeSettings(base: AppSettings, partial: Partial<AppSettings>): AppSettings {
+    const budgets: Record<ProviderId, ProviderBudget> = mapProviders((id) => ({
+      ...base.budgets[id],
+      ...(partial.budgets?.[id] ?? {}),
+    }));
     return {
       ...base,
       ...partial,
@@ -63,6 +42,14 @@ export class SettingsManager {
         ...base.notifications,
         ...(partial.notifications ?? {}),
       },
+      budgets,
+      contextAwareness: {
+        ...base.contextAwareness,
+        ...(partial.contextAwareness ?? {}),
+      },
+      seenProvenanceExplainers: Array.from(
+        new Set(partial.seenProvenanceExplainers ?? base.seenProvenanceExplainers)
+      ),
     };
   }
 
@@ -70,6 +57,12 @@ export class SettingsManager {
     return {
       ...this.current,
       notifications: { ...this.current.notifications },
+      budgets: mapProviders((id) => ({ ...this.current.budgets[id] })),
+      seenProvenanceExplainers: [...this.current.seenProvenanceExplainers],
+      contextAwareness: {
+        ...this.current.contextAwareness,
+        dndDays: [...this.current.contextAwareness.dndDays],
+      },
     };
   }
 
@@ -83,6 +76,10 @@ export class SettingsManager {
     merged.notifications.weeklyThresholds = Array.from(
       new Set(merged.notifications.weeklyThresholds)
     ).sort((a, b) => a - b);
+    merged.notifications.budgetThresholds = Array.from(
+      new Set(merged.notifications.budgetThresholds)
+    ).sort((a, b) => a - b);
+    merged.contextAwareness.dndDays = Array.from(new Set(merged.contextAwareness.dndDays)).sort((a, b) => a - b);
 
     this.current = merged;
     this.db.setSetting(SETTINGS_KEY, this.current);

@@ -2,11 +2,19 @@ import type {
   DailyHistoryPoint,
   DashboardSnapshot,
   DataProvenance,
+  MonthlyProviderRollup,
+  MonthlyRollup,
+  ProviderBudget,
   ProviderDashboardSummary,
   ProviderId,
+  UsageForecast,
   UsageRecord,
+  UsageUnit,
   WeeklyAnalyticsReport,
 } from '@shared/types';
+import { findModelPricing, PRICING_AS_OF, PRICING_TABLE_VERSION } from '@shared/pricing';
+import { DEFAULT_BUDGETS } from '@shared/defaults';
+import { PROVIDER_IDS, getProviderManifest, isProviderId } from '@shared/providerRegistry';
 import type { DatabaseService, StoredProviderRow } from '@main/database/DatabaseService';
 import type { CredentialVault } from '@main/security/CredentialVault';
 import {
@@ -15,24 +23,83 @@ import {
   formatShortDayLabel,
 } from './ResetSchedule';
 
-const DISPLAY_NAMES: Record<ProviderId, string> = {
-  claude: 'Anthropic Claude',
-  gemini: 'Google Gemini',
-  codex: 'OpenAI Codex',
-};
+const displayName = (id: ProviderId): string => getProviderManifest(id).displayName;
+const tokensKey = (id: ProviderId) => `${id}Tokens` as const;
 
-const PROVIDER_IDS: ProviderId[] = ['claude', 'gemini', 'codex'];
+const FORECAST_TARGETS = [90, 100];
+const FORECAST_MIN_ELAPSED_MS = 15 * 60 * 1000;
+
+/** N-01: tokens recorded without a cost because the model has no entry in the pricing table. */
+export function isUnpricedRecord(r: UsageRecord): boolean {
+  return r.totalTokens > 0 && r.costUsd === 0 && !findModelPricing(r.providerId, r.modelName);
+}
+
+/**
+ * N-02: linear burn-rate forecast for the current daily window. Always `local_estimated`:
+ * it assumes the pace since the window started continues unchanged.
+ */
+export function computeBurnRateForecast(params: {
+  used: number | null;
+  limit: number | null;
+  unit: UsageUnit;
+  windowStartIso: string;
+  nextResetIso: string | null;
+  now: Date;
+  targets?: number[];
+}): UsageForecast | null {
+  const { used, limit, unit, windowStartIso, nextResetIso, now } = params;
+  if (used === null || limit === null || limit <= 0 || used <= 0) return null;
+  const elapsedMs = now.getTime() - Date.parse(windowStartIso);
+  if (!Number.isFinite(elapsedMs) || elapsedMs < FORECAST_MIN_ELAPSED_MS) return null;
+
+  const ratePerMs = used / elapsedMs;
+  const resetMs = nextResetIso ? Date.parse(nextResetIso) : Number.NaN;
+  const targets = (params.targets ?? FORECAST_TARGETS).map((percent) => {
+    const targetValue = (limit * percent) / 100;
+    if (used >= targetValue) return { percent, etaIso: null, alreadyReached: true };
+    const etaMs = now.getTime() + (targetValue - used) / ratePerMs;
+    const beforeReset = Number.isNaN(resetMs) || etaMs < resetMs;
+    return {
+      percent,
+      etaIso: beforeReset ? new Date(etaMs).toISOString() : null,
+      alreadyReached: false,
+    };
+  });
+
+  return {
+    provenance: 'local_estimated',
+    ratePerHour: Math.round(ratePerMs * 3_600_000 * 100) / 100,
+    unit,
+    windowStartIso,
+    nextResetIso,
+    targets,
+    note: 'Estimate: assumes your pace since this window started stays the same.',
+  };
+}
+
+function localMonthStart(now: Date): Date {
+  return new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+}
 
 export class AnalyticsEngine {
   constructor(
     private db: DatabaseService,
-    private vault: CredentialVault
+    private vault: CredentialVault,
+    /** N-03: supplies the user's monthly budgets (SettingsManager in the app). */
+    private getBudgets: () => Record<ProviderId, ProviderBudget> = () => DEFAULT_BUDGETS
   ) {}
+
+  public getBudget(providerId: ProviderId): ProviderBudget {
+    return this.getBudgets()[providerId] ?? DEFAULT_BUDGETS[providerId];
+  }
 
   public buildDashboardSnapshot(now: Date = new Date()): DashboardSnapshot {
     const providerRows = this.db.getAllProviderRows();
-    const since14Days = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000).toISOString();
-    const allRecords = this.db.getUsageRecordsSince(since14Days);
+    const since15DaysMs = now.getTime() - 15 * 24 * 60 * 60 * 1000;
+    const monthStart = localMonthStart(now);
+    // Load enough history for the 14-day charts AND the month-to-date roll-up.
+    const sinceIso = new Date(Math.min(since15DaysMs, monthStart.getTime())).toISOString();
+    const allRecords = this.db.getUsageRecordsSince(sinceIso);
 
     const providers = {} as Record<ProviderId, ProviderDashboardSummary>;
     for (const id of PROVIDER_IDS) {
@@ -97,6 +164,8 @@ export class AnalyticsEngine {
       },
       dailyHistory,
       weeklyReport,
+      monthly: this.buildMonthlyRollup(allRecords, providerRows, now),
+      pricing: { version: PRICING_TABLE_VERSION, asOf: PRICING_AS_OF },
       recentNotifications: this.db.getRecentNotifications(25),
       encryptionStatus: this.vault.getStatus(),
       networkOffline: offlineCount > 0 && connectedCount === 0,
@@ -131,11 +200,18 @@ export class AnalyticsEngine {
 
     const providerResetIso =
       latestSnapshot?.resetAt ?? parsedRateLimits?.requestsResetAt ?? null;
+    // N-04: oldest usage inside the last 24h drives the rolling-window reset time.
+    const dayAgoMs = now.getTime() - 24 * 60 * 60 * 1000;
+    const oldestInRollingWindow = records
+      .map((r) => Date.parse(r.recordedAt))
+      .filter((ts) => ts >= dayAgoMs && ts <= now.getTime())
+      .reduce<number | null>((min, ts) => (min === null || ts < min ? ts : min), null);
     const activeWindow = computeResetWindow(
       row.resetScheduleType,
       row.resetHour,
       providerResetIso,
-      now
+      now,
+      oldestInRollingWindow !== null ? new Date(oldestInRollingWindow).toISOString() : null
     );
 
     const windowStartMs = Date.parse(activeWindow.windowStartIso);
@@ -258,7 +334,7 @@ export class AnalyticsEngine {
 
     return {
       providerId: row.providerId,
-      displayName: DISPLAY_NAMES[row.providerId],
+      displayName: displayName(row.providerId),
       status: row.status,
       healthLatencyMs: row.healthLatencyMs,
       lastSyncAt: row.lastSyncAt,
@@ -287,7 +363,84 @@ export class AnalyticsEngine {
       tokensThisWeek,
       requestsThisWeek,
       estimatedCostThisWeekUsd: Math.round(costThisWeek * 10000) / 10000,
+      unpricedTokensThisWeek: weekRecords
+        .filter(isUnpricedRecord)
+        .reduce((sum, r) => sum + r.totalTokens, 0),
+      forecast: computeBurnRateForecast({
+        used: dailyUsed,
+        limit: dailyLimit,
+        unit,
+        windowStartIso: activeWindow.windowStartIso,
+        nextResetIso: activeWindow.nextResetIso,
+        now,
+      }),
       rateLimitSnapshot: parsedRateLimits,
+    };
+  }
+
+  /** N-03: month-to-date roll-up per provider, compared with the user's monthly budgets. */
+  public buildMonthlyRollup(
+    records: UsageRecord[],
+    providerRows: Record<ProviderId, StoredProviderRow>,
+    now: Date = new Date()
+  ): MonthlyRollup {
+    const monthStart = localMonthStart(now);
+    const monthStartMs = monthStart.getTime();
+    const budgets = this.getBudgets();
+    const round4 = (n: number) => Math.round(n * 10000) / 10000;
+    const pct = (value: number, budget: number | null) =>
+      budget !== null && budget > 0 ? Math.round((value / budget) * 1000) / 10 : null;
+
+    const providers = {} as Record<ProviderId, MonthlyProviderRollup>;
+    for (const id of PROVIDER_IDS) {
+      const recs = records.filter(
+        (r) => r.providerId === id && Date.parse(r.recordedAt) >= monthStartMs
+      );
+      const tokens = recs.reduce((s2, r) => s2 + r.totalTokens, 0);
+      const requests = recs.reduce((s2, r) => s2 + r.requestsCount, 0);
+      const cost = round4(recs.reduce((s2, r) => s2 + r.costUsd, 0));
+      const unpricedTokens = recs.filter(isUnpricedRecord).reduce((s2, r) => s2 + r.totalTokens, 0);
+      const budget = budgets[id] ?? DEFAULT_BUDGETS[id];
+      const disconnectedNoData = recs.length === 0 && providerRows[id].status === 'disconnected';
+      const tokensProvenance: DataProvenance = disconnectedNoData
+        ? 'unavailable'
+        : recs.length > 0 && recs.every((r) => r.provenance === 'verified_provider')
+          ? 'verified_provider'
+          : 'local_estimated';
+      providers[id] = {
+        providerId: id,
+        name: displayName(id),
+        requests,
+        tokens,
+        estimatedCostUsd: cost,
+        unpricedTokens,
+        budgetUsd: budget.monthlyUsd,
+        budgetTokens: budget.monthlyTokens,
+        usdPercentage: pct(cost, budget.monthlyUsd),
+        tokensPercentage: pct(tokens, budget.monthlyTokens),
+        capReached:
+          (budget.monthlyUsd !== null && cost >= budget.monthlyUsd) ||
+          (budget.monthlyTokens !== null && tokens >= budget.monthlyTokens),
+        tokensProvenance,
+        // Cost always comes from our pricing table, never from the provider's bill.
+        costProvenance: disconnectedNoData ? 'unavailable' : 'local_estimated',
+      };
+    }
+
+    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    return {
+      monthKey: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
+      monthLabel: monthStart.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }),
+      monthStartIso: monthStart.toISOString(),
+      daysElapsed: now.getDate(),
+      daysInMonth,
+      providers,
+      totalTokens: PROVIDER_IDS.reduce((s2, id) => s2 + providers[id].tokens, 0),
+      totalRequests: PROVIDER_IDS.reduce((s2, id) => s2 + providers[id].requests, 0),
+      totalEstimatedCostUsd: round4(
+        PROVIDER_IDS.reduce((s2, id) => s2 + providers[id].estimatedCostUsd, 0)
+      ),
+      totalUnpricedTokens: PROVIDER_IDS.reduce((s2, id) => s2 + providers[id].unpricedTokens, 0),
     };
   }
 
@@ -302,38 +455,29 @@ export class AnalyticsEngine {
       d.setHours(0, 0, 0, 0);
       d.setDate(d.getDate() - i);
       const key = formatLocalDateKey(d);
-      map.set(key, {
+      const point = {
         date: key,
         label: formatShortDayLabel(d),
-        claude: 0,
-        gemini: 0,
-        codex: 0,
         total: 0,
-        claudeTokens: 0,
-        geminiTokens: 0,
-        codexTokens: 0,
         totalTokens: 0,
         verifiedCount: 0,
         estimatedCount: 0,
-      });
+      } as DailyHistoryPoint;
+      for (const id of PROVIDER_IDS) {
+        point[id] = 0;
+        point[tokensKey(id)] = 0;
+      }
+      map.set(key, point);
     }
 
     for (const rec of records) {
       const recDate = new Date(rec.recordedAt);
       const key = formatLocalDateKey(recDate);
       const point = map.get(key);
-      if (!point) continue;
+      if (!point || !isProviderId(rec.providerId)) continue;
 
-      if (rec.providerId === 'claude') {
-        point.claude += rec.requestsCount;
-        point.claudeTokens += rec.totalTokens;
-      } else if (rec.providerId === 'gemini') {
-        point.gemini += rec.requestsCount;
-        point.geminiTokens += rec.totalTokens;
-      } else {
-        point.codex += rec.requestsCount;
-        point.codexTokens += rec.totalTokens;
-      }
+      point[rec.providerId] += rec.requestsCount;
+      point[tokensKey(rec.providerId)] += rec.totalTokens;
       point.total += rec.requestsCount;
       point.totalTokens += rec.totalTokens;
       if (rec.provenance === 'verified_provider') {
@@ -406,7 +550,7 @@ export class AnalyticsEngine {
             : 0;
       return {
         providerId: id,
-        name: DISPLAY_NAMES[id],
+        name: displayName(id),
         requests: reqs,
         tokens: toks,
         costUsd: cost,

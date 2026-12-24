@@ -7,17 +7,15 @@ import type {
 import type { DatabaseService } from '@main/database/DatabaseService';
 import type { SettingsManager } from '@main/settings/SettingsManager';
 import { computeResetWindow } from '@main/analytics/ResetSchedule';
+import { translate, type MessageKey, type TranslateVars } from '@shared/i18n';
+import { PROVIDER_IDS, getProviderManifest } from '@shared/providerRegistry';
 
 export interface NotificationTransport {
   showNativeToast(title: string, body: string): void;
   notifyMascot(event: MascotEventPayload): void;
 }
 
-const PROVIDER_SHORT_NAME: Record<ProviderId, string> = {
-  claude: 'Claude',
-  gemini: 'Gemini',
-  codex: 'Codex',
-};
+const shortName = (id: ProviderId): string => getProviderManifest(id).shortName;
 
 export class NotificationManager {
   private lastWindowKeys = new Map<ProviderId, string>();
@@ -29,17 +27,22 @@ export class NotificationManager {
     private transport: NotificationTransport
   ) {}
 
+  /** N-12: notification text follows the UI language. */
+  private tr(key: MessageKey, vars?: TranslateVars): string {
+    return translate(this.settings.get().language ?? 'en', key, vars);
+  }
+
   public evaluateSnapshot(snapshot: DashboardSnapshot, now: Date = new Date()): NotificationRecord[] {
     const prefs = this.settings.get().notifications;
     if (!prefs.enabled) return [];
 
     const emitted: NotificationRecord[] = [];
-    const providerIds: ProviderId[] = ['claude', 'gemini', 'codex'];
+    const providerIds = PROVIDER_IDS;
 
     for (const id of providerIds) {
       const p = snapshot.providers[id];
       const row = this.db.getProviderRow(id);
-      const name = PROVIDER_SHORT_NAME[id];
+      const name = shortName(id);
 
       // 1. Check quota window renewal transition
       const activeWin = computeResetWindow(
@@ -58,8 +61,8 @@ export class NotificationManager {
               providerId: id,
               category: 'quota_renewed',
               threshold: null,
-              title: `${name} Quota Renewed`,
-              message: `💙 Your ${name} daily limit has renewed!`,
+              title: this.tr('notify.renewed.title', { name }),
+              message: this.tr('notify.renewed.body', { name }),
               sentAt: now.toISOString(),
             },
             'celebrate',
@@ -80,8 +83,8 @@ export class NotificationManager {
               providerId: id,
               category: 'auth_expired',
               threshold: null,
-              title: `${name} Authentication Expired`,
-              message: `⚡ ${name} connection needs attention — authentication failed or expired.`,
+              title: this.tr('notify.authExpired.title', { name }),
+              message: this.tr('notify.authExpired.body', { name }),
               sentAt: now.toISOString(),
             },
             'notify',
@@ -96,8 +99,11 @@ export class NotificationManager {
               providerId: id,
               category: 'connection_error',
               threshold: null,
-              title: `${name} Connection Issue`,
-              message: `⚡ ${name} connection needs attention.${p.lastError ? ` ${p.lastError}` : ''}`,
+              title: this.tr('notify.connectionIssue.title', { name }),
+              message: this.tr('notify.connectionIssue.body', {
+                name,
+                detail: p.lastError ? ` ${p.lastError}` : '',
+              }),
               sentAt: now.toISOString(),
             },
             'notify',
@@ -122,8 +128,8 @@ export class NotificationManager {
               providerId: id,
               category: 'daily_threshold',
               threshold: crossed,
-              title: `${name} Daily Usage Alert`,
-              message: `${emoji} Your ${name} usage has reached ${crossed}%!`,
+              title: this.tr('notify.daily.title', { name }),
+              message: this.tr('notify.daily.body', { emoji, name, percent: crossed }),
               sentAt: now.toISOString(),
             },
             'notify',
@@ -148,8 +154,8 @@ export class NotificationManager {
               providerId: id,
               category: 'weekly_threshold',
               threshold: crossedWeekly,
-              title: `${name} Weekly Usage Alert`,
-              message: `📊 Your ${name} weekly usage has reached ${crossedWeekly}%!`,
+              title: this.tr('notify.weekly.title', { name }),
+              message: this.tr('notify.weekly.body', { name, percent: crossedWeekly }),
               sentAt: now.toISOString(),
             },
             'notify',
@@ -160,7 +166,47 @@ export class NotificationManager {
       }
     }
 
-    // 5. Weekly report ready notification (Mondays or when weekly data exists once per ISO week)
+    // 5. N-03: monthly budget alerts (USD estimate and tokens), once per threshold per month
+    const budgetThresholds = prefs.budgetThresholds ?? [];
+    if (snapshot.monthly && budgetThresholds.length > 0) {
+      for (const id of providerIds) {
+        const m = snapshot.monthly.providers[id];
+        const name = shortName(id);
+        const checks: Array<{ kind: 'usd' | 'tokens'; pct: number | null; key: MessageKey }> = [
+          { kind: 'usd', pct: m.usdPercentage, key: 'notify.budget.usd' },
+          { kind: 'tokens', pct: m.tokensPercentage, key: 'notify.budget.tokens' },
+        ];
+        for (const check of checks) {
+          if (check.pct === null) continue;
+          const crossed = [...budgetThresholds]
+            .sort((a, b) => b - a)
+            .find((t) => (check.pct ?? 0) >= t);
+          if (crossed === undefined) continue;
+          const emoji = crossed >= 100 ? '🚨' : crossed >= 90 ? '⚠️' : '💰';
+          const capNote =
+            crossed >= 100 && snapshot.monthly.providers[id].capReached &&
+            this.settings.get().budgets[id]?.blockQuickChatWhenExceeded
+              ? this.tr('notify.budget.capNote')
+              : '';
+          const rec = this.emitOnce(
+            `budget_${id}_${check.kind}_${crossed}_${snapshot.monthly.monthKey}`,
+            {
+              providerId: id,
+              category: 'budget_threshold',
+              threshold: crossed,
+              title: this.tr('notify.budget.title', { name }),
+              message: this.tr(check.key, { emoji, name, percent: crossed, capNote }),
+              sentAt: now.toISOString(),
+            },
+            'notify',
+            'notify'
+          );
+          if (rec) emitted.push(rec);
+        }
+      }
+    }
+
+    // 6. Weekly report ready notification (Mondays or when weekly data exists once per ISO week)
     if (
       prefs.notifyWeeklyReport &&
       snapshot.weeklyReport.totalRequests > 0 &&
@@ -175,8 +221,8 @@ export class NotificationManager {
             providerId: 'system',
             category: 'weekly_report',
             threshold: null,
-            title: 'Weekly AI Usage Report Ready',
-            message: '🎉 Your weekly AI usage report is ready!',
+            title: this.tr('notify.weeklyReport.title'),
+            message: this.tr('notify.weeklyReport.body'),
             sentAt: now.toISOString(),
           },
           'celebrate',
@@ -195,8 +241,8 @@ export class NotificationManager {
       providerId: 'system',
       category: 'weekly_report',
       threshold: null,
-      title: 'AI Genie Smart Alert',
-      message: '✨ Your AI Genie notification system is active and ready!',
+      title: this.tr('notify.test.title'),
+      message: this.tr('notify.test.body'),
       sentAt: now,
     });
     this.deliver(record.title, record.message, 'celebrate', 'celebrate');

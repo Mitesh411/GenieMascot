@@ -1,13 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import {
-  Shield,
-  ExternalLink,
-  KeyRound,
-  Unplug,
-  CheckCircle2,
-  Loader2,
-  Info,
-} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Shield, ShieldAlert, ExternalLink, KeyRound, Unplug, CheckCircle2, AlertTriangle, Loader2, Info } from 'lucide-react';
 import type {
   AuthMethod,
   ProviderConnectionConfig,
@@ -17,6 +9,10 @@ import type {
   UsageUnit,
 } from '@shared/types';
 import { StatusPill } from './SharedBadges';
+import { DEFAULT_MODELS, type ModelCatalog } from '@shared/modelCatalog';
+import { describeModelPricing } from '@shared/pricing';
+import { useI18n } from '@renderer/shared/i18n';
+import { PROVIDER_IDS, getAuthModeSpec, getProviderManifest } from '@shared/providerRegistry';
 
 interface Props {
   configs: Record<ProviderId, ProviderConnectionConfig> | null;
@@ -25,54 +21,9 @@ interface Props {
   onRefresh: () => Promise<void>;
 }
 
-const PROVIDER_META: Record<
-  ProviderId,
-  {
-    name: string;
-    consoleUrl: string;
-    consoleLabel: string;
-    defaultModels: string[];
-    authNote: string;
-    supportsAdmin: boolean;
-    supportsCloudMonitoring?: boolean;
-  }
-> = {
-  claude: {
-    name: 'Anthropic Claude',
-    consoleUrl: 'https://console.anthropic.com/settings/keys',
-    consoleLabel: 'Anthropic Console',
-    defaultModels: ['claude-3-5-sonnet-latest', 'claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest'],
-    authNote:
-      'Uses official Anthropic API headers (x-api-key). Standard API keys return real-time rate-limit headers on requests; add an official Anthropic Admin API Key (sk-ant-admin...) to retrieve verified organization usage reports.',
-    supportsAdmin: true,
-  },
-  gemini: {
-    name: 'Google Gemini',
-    consoleUrl: 'https://aistudio.google.com/apikey',
-    consoleLabel: 'Google AI Studio',
-    defaultModels: ['gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'],
-    authNote:
-      'Uses official Gemini API header (x-goog-api-key). Standard AI Studio keys verify connectivity and record real Quick Chat token usage; optionally supply a Google Cloud OAuth access token + Project ID to query verified Cloud Monitoring request metrics.',
-    supportsAdmin: false,
-    supportsCloudMonitoring: true,
-  },
-  codex: {
-    name: 'OpenAI Codex',
-    consoleUrl: 'https://platform.openai.com/api-keys',
-    consoleLabel: 'OpenAI Platform',
-    defaultModels: ['gpt-4o-mini', 'gpt-4.1', 'o4-mini', 'codex-mini-latest'],
-    authNote:
-      'Uses official OpenAI Bearer authentication. Standard API keys capture official rate-limit headers & chat token usage; add an official OpenAI Admin Key (sk-admin-...) to fetch verified Organization Usage API history.',
-    supportsAdmin: true,
-  },
-};
 
-export const ConnectionsTab: React.FC<Props> = ({
-  configs,
-  encryptionStatus,
-  isDark,
-  onRefresh,
-}) => {
+export const ConnectionsTab: React.FC<Props> = ({ configs, encryptionStatus, isDark, onRefresh }) => {
+  const { t, locale } = useI18n();
   const [selected, setSelected] = useState<ProviderId>('claude');
   const [authMethod, setAuthMethod] = useState<AuthMethod>('api_key');
   const [apiKey, setApiKey] = useState('');
@@ -86,14 +37,48 @@ export const ConnectionsTab: React.FC<Props> = ({
   const [resetSchedule, setResetSchedule] = useState<ResetScheduleType>('provider_header');
   const [resetHour, setResetHour] = useState(0);
 
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const activeConfig = configs?.[selected];
-  const meta = PROVIDER_META[selected];
+  // L-01: everything provider-specific in this form comes from the provider's manifest.
+  const meta = getProviderManifest(selected);
+  const authMode = getAuthModeSpec(selected, authMethod) ?? meta.authModes[0];
+  const providerName = t(`provider.${selected}.full`);
+
+  // R-11: model picker is filled from each provider's official Models API (cached in the
+  // main process), falling back to a current default list.
+  useEffect(() => {
+    let cancelled = false;
+    void window.genieAPI.getModelCatalog().then((c) => {
+      if (!cancelled) setCatalog(c);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [configs]);
+
+  const providerCatalog = catalog?.[selected] ?? null;
+  const modelOptions = providerCatalog?.models.length ? providerCatalog.models : DEFAULT_MODELS[selected];
+  const effectiveModel = model.trim() || modelOptions[0];
+  const modelNotInLiveList =
+    providerCatalog?.source === 'live' && model.trim() !== '' && !providerCatalog.models.includes(model.trim());
+  const pricingInfo = describeModelPricing(selected, effectiveModel);
+
+  // BUG-03: only (re)load the form from the stored config when the user switches provider
+  // or after an explicit Save / Disconnect. Background polling hands us a new `configs`
+  // object every few minutes; that must never wipe what the user is typing.
+  const [formResetToken, setFormResetToken] = useState(0);
+  const appliedFormKeyRef = useRef<string | null>(null);
+  const lastSelectedRef = useRef<ProviderId | null>(null);
 
   useEffect(() => {
     if (!activeConfig) return;
+    const formKey = `${selected}:${formResetToken}`;
+    if (appliedFormKeyRef.current === formKey) return;
+    appliedFormKeyRef.current = formKey;
+
     setAuthMethod(activeConfig.authMethod);
     setApiKey('');
     setAdminKey('');
@@ -101,22 +86,25 @@ export const ConnectionsTab: React.FC<Props> = ({
     setProjectId(activeConfig.projectId ?? '');
     setModel(activeConfig.model);
     setDailyLimit(activeConfig.customDailyLimit != null ? String(activeConfig.customDailyLimit) : '');
-    setWeeklyLimit(
-      activeConfig.customWeeklyLimit != null ? String(activeConfig.customWeeklyLimit) : ''
-    );
+    setWeeklyLimit(activeConfig.customWeeklyLimit != null ? String(activeConfig.customWeeklyLimit) : '');
     setQuotaUnit(activeConfig.quotaUnit);
     setResetSchedule(activeConfig.resetScheduleType);
     setResetHour(activeConfig.resetHour);
-    setFeedback(null);
-  }, [selected, activeConfig]);
+    // Keep Save/Disconnect feedback visible; clear it only when switching provider.
+    if (lastSelectedRef.current !== selected) {
+      setFeedback(null);
+    }
+    lastSelectedRef.current = selected;
+  }, [selected, formResetToken, activeConfig]);
 
-  const cardBg = isDark
-    ? 'bg-slate-900/75 border-slate-700/60'
-    : 'bg-white/90 border-slate-200 shadow-sm';
+  const reloadFormFromStoredConfig = () => setFormResetToken((n) => n + 1);
+
+  const cardBg = isDark ? 'bg-slate-900/75 border-slate-700/60' : 'bg-white/90 border-slate-200 shadow-sm';
   const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
   const inputBg = isDark
     ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder-slate-500'
     : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400';
+  const field = `w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,10 +115,11 @@ export const ConnectionsTab: React.FC<Props> = ({
         providerId: selected,
         authMethod,
         apiKey: apiKey.trim() || undefined,
-        adminKey: adminKey.trim() || undefined,
-        organizationId: orgId.trim() || undefined,
-        projectId: projectId.trim() || undefined,
-        model: model.trim() || meta.defaultModels[0],
+        // Send only what the selected auth mode uses; the provider's schema rejects the rest.
+        adminKey: authMode.usesAdminSecret ? adminKey.trim() || undefined : undefined,
+        organizationId: meta.fields.organizationId ? orgId.trim() || undefined : undefined,
+        projectId: authMode.requiresProjectId ? projectId.trim() || undefined : undefined,
+        model: effectiveModel,
         customDailyLimit: dailyLimit.trim() ? Number(dailyLimit) : null,
         customWeeklyLimit: weeklyLimit.trim() ? Number(weeklyLimit) : null,
         quotaUnit,
@@ -139,14 +128,10 @@ export const ConnectionsTab: React.FC<Props> = ({
       };
       const res = await window.genieAPI.saveProviderConnection(payload);
       setFeedback({ ok: res.success, text: res.message });
-      setApiKey('');
-      setAdminKey('');
       await onRefresh();
+      reloadFormFromStoredConfig();
     } catch (err) {
-      setFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to save provider settings.',
-      });
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : t('connections.saveFailed') });
     } finally {
       setBusy(false);
     }
@@ -169,62 +154,76 @@ export const ConnectionsTab: React.FC<Props> = ({
     setFeedback(null);
     try {
       await window.genieAPI.disconnectProvider(selected);
-      setFeedback({ ok: true, text: `Disconnected ${meta.name} and purged stored credentials.` });
+      setFeedback({ ok: true, text: t('connections.disconnected', { provider: providerName }) });
       await onRefresh();
+      reloadFormFromStoredConfig();
     } finally {
       setBusy(false);
     }
   };
 
+  const hasCredentials = Boolean(activeConfig?.hasApiKey || activeConfig?.hasAdminKey);
+
   return (
     <div className="space-y-5">
-      {/* Security & Provenance Banner */}
-      <div
-        className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
-          isDark
-            ? 'bg-emerald-950/25 border-emerald-500/30'
-            : 'bg-emerald-50 border-emerald-200'
-        }`}
-      >
-        <div className="flex items-start gap-3">
-          <Shield className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-          <div className="text-xs space-y-0.5">
-            <div className="font-semibold text-emerald-400">
-              Local OS-Level Credential Protection Active ({encryptionStatus.mechanism})
+      {/* Security & Provenance Banner (SEC-03: reflects the real vault status) */}
+      {encryptionStatus.available ? (
+        <div
+          className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+            isDark ? 'bg-emerald-950/25 border-emerald-500/30' : 'bg-emerald-50 border-emerald-200'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <Shield aria-hidden="true" className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-0.5">
+              <div className="font-semibold text-emerald-400">
+                {t('connections.vaultActive', { mechanism: encryptionStatus.mechanism })}
+              </div>
+              <p className={mutedText}>{t('connections.vaultActiveBody')}</p>
             </div>
-            <p className={mutedText}>
-              API keys are encrypted locally on Windows, never transmitted to third-party servers, never logged in plaintext, and never exposed back to the UI.
-            </p>
           </div>
         </div>
-      </div>
+      ) : (
+        <div
+          role="alert"
+          className={`rounded-2xl border p-4 flex items-start gap-3 ${
+            isDark ? 'bg-rose-950/30 border-rose-500/40' : 'bg-rose-50 border-rose-200'
+          }`}
+        >
+          <ShieldAlert aria-hidden="true" className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          <div className="text-xs space-y-0.5">
+            <div className="font-semibold text-rose-400">{t('connections.vaultUnavailable')}</div>
+            <p className={mutedText}>{t('connections.vaultUnavailableBody')}</p>
+          </div>
+        </div>
+      )}
 
-      {/* Provider Selector Tabs */}
-      <div className="grid grid-cols-3 gap-3">
-        {(['claude', 'gemini', 'codex'] as ProviderId[]).map((id) => {
+      {/* Provider Selector */}
+      <div role="radiogroup" aria-label={t('chat.provider')} className="grid grid-cols-3 gap-3">
+        {PROVIDER_IDS.map((id) => {
           const cfg = configs?.[id];
           const isSel = selected === id;
           return (
             <button
               key={id}
               type="button"
+              role="radio"
+              aria-checked={isSel}
               onClick={() => setSelected(id)}
               className={`rounded-2xl border p-3.5 text-left transition ${
-                isSel
-                  ? 'border-cyan-400 bg-cyan-500/10 shadow-[0_0_20px_rgba(34,211,238,0.12)]'
-                  : cardBg
+                isSel ? 'border-cyan-400 bg-cyan-500/10 shadow-[0_0_20px_rgba(34,211,238,0.12)]' : cardBg
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-sm">{PROVIDER_META[id].name}</span>
+                <span className="font-semibold text-sm">{t(`provider.${id}.full`)}</span>
                 {cfg && <StatusPill status={cfg.status} />}
               </div>
               <div className={`mt-1.5 text-[11px] truncate ${mutedText}`}>
                 {cfg?.maskedApiKey
-                  ? `Key: ${cfg.maskedApiKey}`
+                  ? t('connections.keyMasked', { key: cfg.maskedApiKey })
                   : cfg?.maskedAdminKey
-                    ? `Admin: ${cfg.maskedAdminKey}`
-                    : 'Click to configure official API'}
+                    ? t('connections.adminMasked', { key: cfg.maskedAdminKey })
+                    : t('connections.clickToConfigure')}
               </div>
             </button>
           );
@@ -232,239 +231,244 @@ export const ConnectionsTab: React.FC<Props> = ({
       </div>
 
       {/* Connection Form */}
-      <form onSubmit={handleSave} className={`rounded-2xl border p-5 space-y-4 ${cardBg}`}>
+      <form onSubmit={handleSave} aria-labelledby="connection-form-title" className={`rounded-2xl border p-5 space-y-4 ${cardBg}`}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/30 pb-3">
           <div>
-            <h3 className="text-base font-semibold">{meta.name} Connection</h3>
-            <p className={`text-xs mt-0.5 ${mutedText}`}>{meta.authNote}</p>
+            <h2 id="connection-form-title" className="text-base font-semibold">
+              {t('connections.formTitle', { provider: providerName })}
+            </h2>
+            <p className={`text-xs mt-0.5 ${mutedText}`}>{t(`connections.authNote.${selected}`)}</p>
           </div>
           <button
             type="button"
             onClick={() => void window.genieAPI.openExternalUrl(meta.consoleUrl)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-cyan-400 border border-cyan-500/35 hover:bg-cyan-500/10 transition shrink-0"
           >
-            <ExternalLink className="w-3.5 h-3.5" /> Open {meta.consoleLabel}
+            <ExternalLink aria-hidden="true" className="w-3.5 h-3.5" />{' '}
+            {t('connections.openConsole', { console: t(`connections.console.${selected}`) })}
           </button>
         </div>
 
         {/* Auth Method */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
-              Official Authentication Mode
+            <label htmlFor="auth-method" className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
+              {t('connections.authMode')}
             </label>
-            <select
-              value={authMethod}
-              onChange={(e) => setAuthMethod(e.target.value as AuthMethod)}
-              className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
-            >
-              <option value="api_key">Standard Official API Key</option>
-              {meta.supportsAdmin && (
-                <option value="admin_api_key">API Key + Admin Key (Verified Org Usage API)</option>
-              )}
-              {meta.supportsCloudMonitoring && (
-                <option value="google_oauth_monitoring">
-                  Gemini API Key + Google Cloud OAuth Monitoring
+            <select id="auth-method" value={authMethod} onChange={(e) => setAuthMethod(e.target.value as AuthMethod)} className={field}>
+              {meta.authModes.map((mode) => (
+                <option key={mode.method} value={mode.method}>
+                  {t(`connections.auth.${mode.method}`)}
                 </option>
-              )}
+              ))}
             </select>
           </div>
 
           <div>
-            <label className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
-              Default Quick Chat Model
+            <label htmlFor="chat-model" className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
+              {t('connections.model')}
             </label>
             <input
+              id="chat-model"
               type="text"
               list={`models-${selected}`}
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
-              placeholder={meta.defaultModels[0]}
+              className={field}
+              placeholder={modelOptions[0]}
+              aria-describedby="chat-model-help"
             />
             <datalist id={`models-${selected}`}>
-              {meta.defaultModels.map((m) => (
+              {modelOptions.map((m) => (
                 <option key={m} value={m} />
               ))}
             </datalist>
+            <div id="chat-model-help" className={`mt-1.5 text-[11px] space-y-0.5 ${mutedText}`}>
+              <div>
+                {providerCatalog?.source === 'live' && providerCatalog.fetchedAt
+                  ? t('connections.modelsLive', {
+                      count: providerCatalog.models.length,
+                      provider: providerName,
+                      date: new Date(providerCatalog.fetchedAt).toLocaleDateString(locale),
+                    })
+                  : t('connections.modelsSuggested')}
+              </div>
+              {modelNotInLiveList && <div className="text-amber-400">{t('connections.modelNotInList')}</div>}
+              <div className={pricingInfo.known ? '' : 'text-amber-400'}>
+                {pricingInfo.known
+                  ? t('connections.pricingKnown', { label: pricingInfo.label, date: pricingInfo.asOf })
+                  : t('connections.pricingUnknown', { label: pricingInfo.label })}
+              </div>
+            </div>
           </div>
         </div>
 
         {/* Credentials Inputs */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
-              API Key{' '}
+            <label htmlFor="api-key" className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
+              {t('connections.apiKey')}{' '}
               {activeConfig?.maskedApiKey && (
-                <span className="text-emerald-400 font-normal">
-                  (Saved: {activeConfig.maskedApiKey})
-                </span>
+                <span className="text-emerald-400 font-normal">{t('connections.saved', { key: activeConfig.maskedApiKey })}</span>
               )}
             </label>
             <div className="relative">
-              <KeyRound className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
+              <KeyRound aria-hidden="true" className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
               <input
+                id="api-key"
                 type="password"
                 autoComplete="off"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder={
-                  activeConfig?.hasApiKey
-                    ? 'Leave blank to keep existing encrypted key'
-                    : 'Paste your official API key...'
-                }
+                placeholder={activeConfig?.hasApiKey ? t('connections.keepKey') : t('connections.pasteKey')}
                 className={`w-full rounded-xl border pl-8 pr-3 py-2 text-xs ${inputBg}`}
               />
             </div>
           </div>
 
-          {(authMethod === 'admin_api_key' || authMethod === 'google_oauth_monitoring') && (
+          {authMode.usesAdminSecret && (
             <div>
-              <label className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
-                {authMethod === 'google_oauth_monitoring'
-                  ? 'Google Cloud OAuth Access Token'
-                  : 'Official Admin API Key (Org Usage Reports)'}
+              <label htmlFor="admin-key" className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
+                {authMethod === 'google_oauth_monitoring' ? t('connections.oauthToken') : t('connections.adminKey')}
                 {activeConfig?.maskedAdminKey && (
-                  <span className="text-emerald-400 font-normal ml-1">
-                    (Saved: {activeConfig.maskedAdminKey})
-                  </span>
+                  <span className="text-emerald-400 font-normal ml-1">{t('connections.saved', { key: activeConfig.maskedAdminKey })}</span>
                 )}
               </label>
               <input
+                id="admin-key"
                 type="password"
                 autoComplete="off"
                 value={adminKey}
                 onChange={(e) => setAdminKey(e.target.value)}
-                placeholder={
-                  authMethod === 'google_oauth_monitoring'
-                    ? 'ya29.... (monitoring.read scope)'
-                    : 'sk-ant-admin-... or sk-admin-...'
-                }
-                className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+                placeholder={authMethod === 'google_oauth_monitoring' ? t('connections.oauthPlaceholder') : 'sk-ant-admin-... / sk-admin-...'}
+                className={field}
               />
             </div>
           )}
 
-          {selected === 'codex' && (
+          {meta.fields.organizationId && (
             <div>
-              <label className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
-                OpenAI Organization ID (Optional)
+              <label htmlFor="org-id" className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
+                {t('connections.orgId')}
               </label>
-              <input
-                type="text"
-                value={orgId}
-                onChange={(e) => setOrgId(e.target.value)}
-                placeholder="org-..."
-                className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
-              />
+              <input id="org-id" type="text" value={orgId} onChange={(e) => setOrgId(e.target.value)} placeholder="org-..." className={field} />
             </div>
           )}
 
-          {selected === 'gemini' && authMethod === 'google_oauth_monitoring' && (
+          {authMode.requiresProjectId && (
             <div>
-              <label className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
-                Google Cloud Project ID
+              <label htmlFor="project-id" className={`block text-xs font-medium mb-1.5 ${mutedText}`}>
+                {t('connections.projectId')}
               </label>
               <input
+                id="project-id"
                 type="text"
                 value={projectId}
                 onChange={(e) => setProjectId(e.target.value)}
                 placeholder="my-gcp-project-id"
-                className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+                className={field}
               />
             </div>
           )}
         </div>
 
         {/* Quota Limits & Reset Schedule */}
-        <div className="pt-2 border-t border-slate-700/30 space-y-3">
-          <div className="flex items-center gap-1.5 text-xs font-semibold">
-            <Info className="w-3.5 h-3.5 text-cyan-400" />
-            Quota Budget &amp; Reset Schedule (Local Timezone Aware)
-          </div>
+        <fieldset className="pt-2 border-t border-slate-700/30 space-y-3">
+          <legend className="flex items-center gap-1.5 text-xs font-semibold pt-2">
+            <Info aria-hidden="true" className="w-3.5 h-3.5 text-cyan-400" />
+            {t('connections.quotaTitle')}
+          </legend>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
-              <label className={`block text-[11px] mb-1 ${mutedText}`}>Quota Unit</label>
-              <select
-                value={quotaUnit}
-                onChange={(e) => setQuotaUnit(e.target.value as UsageUnit)}
-                className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
-              >
-                <option value="requests">Requests</option>
-                <option value="tokens">Tokens</option>
-                <option value="usd">USD Spend</option>
+              <label htmlFor="quota-unit" className={`block text-[11px] mb-1 ${mutedText}`}>
+                {t('connections.quotaUnit')}
+              </label>
+              <select id="quota-unit" value={quotaUnit} onChange={(e) => setQuotaUnit(e.target.value as UsageUnit)} className={field}>
+                <option value="requests">{t('connections.unit.requests')}</option>
+                <option value="tokens">{t('connections.unit.tokens')}</option>
+                <option value="usd">{t('connections.unit.usd')}</option>
               </select>
             </div>
             <div>
-              <label className={`block text-[11px] mb-1 ${mutedText}`}>
-                Daily Budget Limit (Optional)
+              <label htmlFor="daily-limit" className={`block text-[11px] mb-1 ${mutedText}`}>
+                {t('connections.dailyLimit')}
               </label>
               <input
+                id="daily-limit"
                 type="number"
                 min={1}
                 value={dailyLimit}
                 onChange={(e) => setDailyLimit(e.target.value)}
-                placeholder="e.g. 1500"
-                className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+                placeholder={t('connections.example', { value: 1500 })}
+                className={field}
               />
             </div>
             <div>
-              <label className={`block text-[11px] mb-1 ${mutedText}`}>
-                Weekly Budget Limit (Optional)
+              <label htmlFor="weekly-limit" className={`block text-[11px] mb-1 ${mutedText}`}>
+                {t('connections.weeklyLimit')}
               </label>
               <input
+                id="weekly-limit"
                 type="number"
                 min={1}
                 value={weeklyLimit}
                 onChange={(e) => setWeeklyLimit(e.target.value)}
-                placeholder="e.g. 10000"
-                className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+                placeholder={t('connections.example', { value: 10000 })}
+                className={field}
               />
             </div>
             <div>
-              <label className={`block text-[11px] mb-1 ${mutedText}`}>Reset Schedule</label>
+              <label htmlFor="reset-schedule" className={`block text-[11px] mb-1 ${mutedText}`}>
+                {t('connections.resetSchedule')}
+              </label>
               <select
+                id="reset-schedule"
                 value={resetSchedule}
                 onChange={(e) => setResetSchedule(e.target.value as ResetScheduleType)}
-                className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+                className={field}
               >
-                <option value="provider_header">Provider API Header Reset</option>
-                <option value="daily_pacific">Midnight Pacific Time (PT)</option>
-                <option value="daily_utc">Midnight UTC</option>
-                <option value="daily_local">Midnight Local Time</option>
-                <option value="rolling_24h">Rolling 24-Hour Window</option>
-                <option value="custom_hour">Custom Local Hour</option>
+                {meta.resetSchedule.supported.map((r) => (
+                  <option key={r} value={r}>
+                    {t(`connections.reset.${r}`)}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
 
           {resetSchedule === 'custom_hour' && (
             <div className="max-w-xs">
-              <label className={`block text-[11px] mb-1 ${mutedText}`}>
-                Custom Local Reset Hour (0–23)
+              <label htmlFor="reset-hour" className={`block text-[11px] mb-1 ${mutedText}`}>
+                {t('connections.resetHour')}
               </label>
               <input
+                id="reset-hour"
                 type="number"
                 min={0}
                 max={23}
                 value={resetHour}
                 onChange={(e) => setResetHour(Math.max(0, Math.min(23, Number(e.target.value))))}
-                className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
+                className={field}
               />
             </div>
           )}
-        </div>
+        </fieldset>
 
-        {/* Feedback banner */}
+        {/* Feedback banner (main-process messages are shown as returned) */}
         {feedback && (
           <div
+            role={feedback.ok ? 'status' : 'alert'}
             className={`rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2 ${
               feedback.ok
                 ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                 : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
             }`}
           >
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            {feedback.ok ? (
+              <CheckCircle2 aria-hidden="true" className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle aria-hidden="true" className="w-4 h-4 shrink-0" />
+            )}
             <span>{feedback.text}</span>
           </div>
         )}
@@ -473,33 +477,32 @@ export const ConnectionsTab: React.FC<Props> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
           <button
             type="button"
-            disabled={busy || (!activeConfig?.hasApiKey && !activeConfig?.hasAdminKey)}
+            disabled={busy || !hasCredentials}
             onClick={handleDisconnect}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-rose-400 border border-rose-500/30 hover:bg-rose-500/10 disabled:opacity-40 transition"
           >
-            <Unplug className="w-3.5 h-3.5" /> Disconnect &amp; Logout
+            <Unplug aria-hidden="true" className="w-3.5 h-3.5" /> {t('connections.disconnect')}
           </button>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={busy || (!activeConfig?.hasApiKey && !activeConfig?.hasAdminKey)}
+              disabled={busy || !hasCredentials}
               onClick={handleTest}
               className={`px-3.5 py-2 rounded-xl text-xs font-medium border disabled:opacity-40 transition ${
-                isDark
-                  ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                  : 'border-slate-300 hover:bg-slate-100 text-slate-700'
+                isDark ? 'border-slate-700 hover:bg-slate-800 text-slate-200' : 'border-slate-300 hover:bg-slate-100 text-slate-700'
               }`}
             >
-              Test Connection
+              {t('connections.test')}
             </button>
             <button
               type="submit"
               disabled={busy}
+              aria-busy={busy}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-cyan-400 to-blue-500 hover:from-cyan-300 hover:to-blue-400 text-slate-950 shadow transition"
             >
-              {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              Save &amp; Connect
+              {busy && <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />}
+              {t('connections.save')}
             </button>
           </div>
         </div>

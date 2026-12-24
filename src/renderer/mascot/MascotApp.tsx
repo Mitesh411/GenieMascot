@@ -5,44 +5,47 @@ import type {
   DashboardTab,
   GenieAnimationState,
   MascotEventPayload,
+  QuickActionId,
 } from '@shared/types';
+import { I18nProvider, useI18n } from '@renderer/shared/i18n';
+import { useReducedMotion } from '@renderer/shared/accessibility';
 import { GenieCharacter, type MicroExpression } from './GenieCharacter';
 import { MagicParticlesCanvas } from './MagicParticlesCanvas';
 import { QuickActionRing } from './QuickActionRing';
 import { ClickClassifier } from './clickClassifier';
+import { DEFAULT_SETTINGS } from '@shared/defaults';
 import { playGenieSound, type GenieSoundType } from '@renderer/shared/soundEffects';
 
-const DEFAULT_LOCAL_SETTINGS: AppSettings = {
-  genieSize: 'medium',
-  geniePosition: null,
-  genieAppearance: 'celestial_sapphire',
-  animationSpeed: 1.0,
-  animationsPaused: false,
-  soundEffects: true,
-  theme: 'dark',
-  launchAtStartup: false,
-  alwaysOnTop: true,
-  transparency: 1.0,
-  language: 'en',
-  refreshIntervalMinutes: 15,
-  notifications: {
-    enabled: true,
-    dailyThresholds: [50, 75, 90, 100],
-    weeklyThresholds: [75, 90],
-    notifyQuotaRenewal: true,
-    notifyConnectionIssues: true,
-    notifyWeeklyReport: true,
-    showGenieBubble: true,
-    showWindowsToast: true,
-  },
-  mascotMinimized: false,
-  updateChannel: 'stable',
-  autoCheckUpdates: true,
-  lastSeenVersion: null,
-};
+const DEFAULT_LOCAL_SETTINGS: AppSettings = DEFAULT_SETTINGS;
+
+/** True while the window is hidden/minimised (N-15: stop animation work). */
+function useDocumentHidden(): boolean {
+  const [hidden, setHidden] = useState(() => document.visibilityState === 'hidden');
+  useEffect(() => {
+    const onChange = () => setHidden(document.visibilityState === 'hidden');
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+  return hidden;
+}
 
 export const MascotApp: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_LOCAL_SETTINGS);
+  return (
+    <I18nProvider lang={settings.language ?? 'en'}>
+      <Mascot settings={settings} setSettings={setSettings} />
+    </I18nProvider>
+  );
+};
+
+const Mascot: React.FC<{ settings: AppSettings; setSettings: (s: AppSettings) => void }> = ({
+  settings,
+  setSettings,
+}) => {
+  const { t } = useI18n();
+  const reducedMotion = useReducedMotion(settings.reduceMotion);
+  const documentHidden = useDocumentHidden();
+  const [speechLevel, setSpeechLevel] = useState(0);
   const [animation, setAnimation] = useState<GenieAnimationState>('welcome');
   const [bubbleText, setBubbleText] = useState<string | null>(null);
   const [gaze, setGaze] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -118,6 +121,21 @@ export const MascotApp: React.FC = () => {
       setSettings(updated);
     });
 
+    // N-06: mouth follows streamed tokens while a reply arrives.
+    const unsubSpeech = window.genieAPI?.onMascotSpeech((evt) => {
+      if (evt.active) {
+        if (animResetTimerRef.current) clearTimeout(animResetTimerRef.current);
+        setAnimation((curr) =>
+          curr === 'speaking' || curr === 'thinking' || curr === 'idle' || curr === 'breathing' ? 'speaking' : curr
+        );
+        setSpeechLevel(evt.level);
+        lastInteractionRef.current = Date.now();
+      } else {
+        setSpeechLevel(0);
+        setAnimation((curr) => (curr === 'speaking' ? 'idle' : curr));
+      }
+    });
+
     const unsubMascot = window.genieAPI?.onMascotEvent((evt: MascotEventPayload) => {
       registerActivity();
       if (evt.animation) {
@@ -148,10 +166,12 @@ export const MascotApp: React.FC = () => {
 
     return () => {
       unsubSettings?.();
+      unsubSpeech?.();
       unsubMascot?.();
       window.removeEventListener('resize', onResize);
       clearTimeout(welcomeTimer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playTransientAnimation, registerActivity, showBubble]);
 
   // Idle monitor: 30s -> breathing/floating; 5 min (300s) -> sleep animation
@@ -226,7 +246,7 @@ export const MascotApp: React.FC = () => {
     const wasResting = animationRef.current === 'sleeping' || animationRef.current === 'breathing';
     registerActivity();
     if (wasResting) {
-      playTransientAnimation('waking', 1200, '🌟 Awake and ready!', 'wake');
+      playTransientAnimation('waking', 1200, t('mascot.awake'), 'wake');
     }
   };
 
@@ -315,11 +335,11 @@ export const MascotApp: React.FC = () => {
     registerActivity();
     clickClassifierRef.current.handleClick(
       () => {
-        playTransientAnimation('wave', 1800, '👋 Hello! Opening your AI Dashboard...', 'chime');
+        playTransientAnimation('wave', 1800, t('mascot.openingDashboard'), 'chime');
         void window.genieAPI?.openDashboard('overview');
       },
       () => {
-        playTransientAnimation('heart', 2400, '❤️ Always happy to help!', 'heart');
+        playTransientAnimation('heart', 2400, t('mascot.happyToHelp'), 'heart');
       }
     );
   };
@@ -346,10 +366,12 @@ export const MascotApp: React.FC = () => {
       <AnimatePresence>
         {bubbleText && (
           <motion.div
-            initial={{ opacity: 0, y: 12, scale: 0.88 }}
+            role="status"
+            aria-live="polite"
+            initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.88 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -8, scale: 0.9 }}
-            transition={{ type: 'spring', stiffness: 320, damping: 24 }}
+            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.9 }}
+            transition={reducedMotion ? { duration: 0.01 } : { type: 'spring', stiffness: 320, damping: 24 }}
             onMouseEnter={() => window.genieAPI?.setMascotIgnoreMouse(false)}
             onClick={() => void window.genieAPI?.openDashboard('overview')}
             className="absolute top-2 left-3 right-3 z-50 cursor-pointer rounded-2xl px-3.5 py-2 text-center text-xs font-medium text-sky-50 bg-slate-950/90 border border-cyan-400/45 shadow-[0_8px_28px_rgba(6,182,212,0.3)] backdrop-blur-md"
@@ -367,13 +389,26 @@ export const MascotApp: React.FC = () => {
         appearance={settings.genieAppearance}
         speed={settings.animationSpeed}
         paused={settings.animationsPaused}
+        hidden={documentHidden}
+        reducedMotion={reducedMotion}
       />
 
       {/* Interactive Genie Hitbox Container */}
       <div
         role="button"
         tabIndex={0}
-        aria-label="AI Genie Desktop Mascot"
+        aria-label={t('mascot.ariaLabel')}
+        onKeyDown={(e) => {
+          // N-13: keyboard access. Enter opens the dashboard; Space or Shift+F10 opens the quick ring.
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void window.genieAPI?.openDashboard('overview');
+          } else if (e.key === ' ' || (e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') {
+            e.preventDefault();
+            setQuickMenuOpen(true);
+            window.genieAPI?.setMascotIgnoreMouse(false);
+          }
+        }}
         onMouseEnter={handleGenieMouseEnter}
         onMouseLeave={handleGenieMouseLeave}
         onPointerDown={handlePointerDown}
@@ -391,14 +426,16 @@ export const MascotApp: React.FC = () => {
           blinking={blinking}
           microExpression={microExpression}
           speed={settings.animationSpeed}
-          paused={settings.animationsPaused}
+          paused={settings.animationsPaused || documentHidden}
+          reducedMotion={reducedMotion}
+          speechLevel={speechLevel}
           isHovered={isHovered}
         />
 
         {/* Subtle Sleeping Indicator Pill */}
         {animation === 'sleeping' && (
           <div className="pointer-events-none absolute bottom-3 px-2.5 py-0.5 rounded-full bg-slate-900/80 border border-sky-400/30 text-[10px] font-medium text-sky-200 tracking-wide">
-            💤 Sleeping
+            {t('mascot.sleepingPill')}
           </div>
         )}
       </div>
@@ -407,6 +444,12 @@ export const MascotApp: React.FC = () => {
       <QuickActionRing
         open={quickMenuOpen}
         isSleeping={animation === 'sleeping'}
+        reducedMotion={reducedMotion}
+        onOpenChat={() => void window.genieAPI?.openChatBubble()}
+        onQuickAction={(action: QuickActionId) => {
+          playTransientAnimation('thinking', 7000, t('mascot.thinking'));
+          void window.genieAPI?.runQuickAction(action);
+        }}
         onClose={() => {
           setQuickMenuOpen(false);
           if (!isHovered) window.genieAPI?.setMascotIgnoreMouse(true);
@@ -419,10 +462,10 @@ export const MascotApp: React.FC = () => {
         onToggleSleep={() => {
           if (animation === 'sleeping') {
             registerActivity();
-            playTransientAnimation('waking', 1300, '🌟 Ready for action!', 'wake');
+            playTransientAnimation('waking', 1300, t('mascot.readyForAction'), 'wake');
           } else {
             setAnimation('sleeping');
-            showBubble('💤 Taking a quick lamp nap...', 2200);
+            showBubble(t('mascot.nap'), 2200);
             playGenieSound('sleep', settings.soundEffects);
           }
         }}

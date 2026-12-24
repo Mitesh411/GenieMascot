@@ -58,3 +58,104 @@
   background-size: 200% 200%;
   animation: genieShimmer 8s ease infinite;
 }
+
+/* ------------------------------------------------------------------ N-13 accessibility */
+
+/* Visible keyboard focus everywhere (mouse clicks keep the clean look). */
+:focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Reduced motion: honour the Windows animation setting (or the in-app override). */
+@media (prefers-reduced-motion: reduce) {
+  html:not(.motion-forced) *,
+  html:not(.motion-forced) *::before,
+  html:not(.motion-forced) *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* High-contrast theme: pure black background, white text, yellow accents and solid borders. */
+html.hc body,
+html.hc #root > div {
+  background: #000 !important;
+  color: #fff !important;
+}
+html.hc [class*='text-slate-'],
+html.hc [class*='text-gray-'] {
+  color: #fff !important;
+}
+html.hc [class*='text-cyan-'],
+html.hc [class*='text-sky-'],
+html.hc [class*='text-indigo-'],
+html.hc [class*='text-purple-'] {
+  color: #ffff00 !important;
+}
+html.hc [class*='bg-slate-'],
+html.hc [class*='bg-white'],
+html.hc [class*='from-'],
+html.hc [class*='bg-gradient'] {
+  background: #000 !important;
+  background-image: none !important;
+}
+html.hc [class*='border'] {
+  border-color: #fff !important;
+}
+html.hc button,
+html.hc input,
+html.hc select,
+html.hc textarea {
+  border: 1px solid #fff !important;
+  background: #000 !important;
+  color: #fff !important;
+}
+html.hc button[aria-pressed='true'],
+html.hc button[aria-selected='true'],
+html.hc [role='tab'][aria-selected='true'] {
+  background: #ffff00 !important;
+  color: #000 !important;
+}
+html.hc :focus-visible {
+  outline: 3px solid #ffff00;
+}
+html.hc .backdrop-blur-md,
+html.hc .backdrop-blur-sm,
+html.hc .backdrop-blur {
+  backdrop-filter: none !important;
+}
+
+/* Windows contrast themes (forced colours) — let the system palette win. */
+@media (forced-colors: active) {
+  .genie-gradient-border {
+    animation: none;
+    background: CanvasText;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

@@ -1,12 +1,25 @@
 import {
   geminiGenerateResponseSchema,
-  geminiModelsResponseSchema,
+  geminiModelsListStrictSchema,
+  geminiStreamChunkSchema,
 } from '@shared/schemas';
 import type { UsageRecord } from '@shared/types';
+import { estimateCostUsd } from '@shared/pricing';
+import { DEFAULT_MODEL, filterChatModels } from '@shared/modelCatalog';
 import {
   buildUnavailableSnapshot,
+  chatFailure,
+  chatFailureFromError,
   fetchWithRetry,
-  isNetworkOfflineError,
+  handleJsonResponse,
+  testFailure,
+  testFailureFromError,
+  testFailureFromResponse,
+  isEventStream,
+  iterateSseEvents,
+  parseSseJson,
+  type ChatRequestOptions,
+  type ChatTurn,
   type DecryptedProviderAuth,
   type ProviderAdapter,
   type ProviderChatResult,
@@ -27,14 +40,7 @@ export class GeminiProvider implements ProviderAdapter {
 
   public async testConnection(auth: DecryptedProviderAuth): Promise<ProviderTestResult> {
     if (!auth.apiKey) {
-      return {
-        ok: false,
-        statusCode: null,
-        latencyMs: 0,
-        modelsCount: null,
-        error: 'No Google Gemini API key configured.',
-        authExpired: false,
-      };
+      return testFailure('No Google Gemini API key configured.');
     }
 
     try {
@@ -48,99 +54,42 @@ export class GeminiProvider implements ProviderAdapter {
         fetchImpl: this.fetchImpl,
       });
 
-      if (response.status === 401 || response.status === 403 || response.status === 400) {
-        return {
-          ok: false,
-          statusCode: response.status,
+      // Gemini answers an invalid key with HTTP 400: the key is rejected but not "expired".
+      if (response.status === 400) {
+        return testFailure('Google Gemini API key rejected. Verify your key in Google AI Studio.', {
+          statusCode: 400,
           latencyMs,
-          modelsCount: null,
-          error: 'Google Gemini API key rejected. Verify your key in Google AI Studio.',
-          authExpired: response.status === 401 || response.status === 403,
-        };
+        });
       }
 
-      if (response.status === 429) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Google Gemini rate limit reached after backoff retries.',
-          authExpired: false,
-          rateLimited: true,
-        };
-      }
+      const res = await handleJsonResponse(response, geminiModelsListStrictSchema, {
+        auth: 'Google Gemini API key rejected. Verify your key in Google AI Studio.',
+        rateLimited: 'Google Gemini rate limit reached after backoff retries.',
+        serviceUnavailable: (status) =>
+          `Google Gemini service unavailable (HTTP ${status}). Showing cached usage.`,
+        httpError: (status) => `Google Gemini API returned HTTP ${status}.`,
+        malformedJson: 'Invalid API response from Google Gemini (malformed JSON).',
+        invalidSchema: 'Invalid API response from Google Gemini (unexpected response schema).',
+      });
+      if (!res.ok) return testFailureFromResponse(res, latencyMs);
 
-      if (response.status >= 500) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: `Google Gemini service unavailable (HTTP ${response.status}). Showing cached usage.`,
-          authExpired: false,
-          serviceUnavailable: true,
-        };
-      }
-
-      if (!response.ok) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: `Google Gemini API returned HTTP ${response.status}.`,
-          authExpired: false,
-        };
-      }
-
-      let json: unknown;
-      try {
-        json = await response.json();
-      } catch {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Invalid API response from Google Gemini (malformed JSON).',
-          authExpired: false,
-        };
-      }
-      const parsed = geminiModelsResponseSchema.safeParse(json);
-      if (!parsed.success || !Array.isArray((json as Record<string, unknown>)?.models)) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Invalid API response from Google Gemini (unexpected response schema).',
-          authExpired: false,
-        };
-      }
       return {
         ok: true,
-        statusCode: response.status,
+        statusCode: res.status,
         latencyMs,
-        modelsCount: parsed.data.models.length,
+        modelsCount: res.data.models.length,
+        modelIds: filterChatModels(
+          'gemini',
+          res.data.models.map((m) => ({
+            id: m.name,
+            supportedGenerationMethods: m.supportedGenerationMethods,
+          }))
+        ),
         error: null,
         authExpired: false,
       };
     } catch (err) {
-      const offline = isNetworkOfflineError(err);
-      return {
-        ok: false,
-        statusCode: null,
-        latencyMs: 0,
-        modelsCount: null,
-        error: offline
-          ? 'Offline — unable to reach Google Gemini API. Showing cached usage.'
-          : err instanceof Error
-            ? err.message
-            : 'Unable to reach Google Gemini API.',
-        authExpired: false,
-        isOffline: offline,
-      };
+      return testFailureFromError(err, 'Google Gemini');
     }
   }
 
@@ -151,6 +100,7 @@ export class GeminiProvider implements ProviderAdapter {
         ok: false,
         latencyMs: conn.latencyMs,
         modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
         authExpired: conn.authExpired,
         isOffline: conn.isOffline,
         serviceUnavailable: conn.serviceUnavailable,
@@ -191,6 +141,7 @@ export class GeminiProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: true,
             error: 'Google OAuth token expired during usage refresh. Please reauthenticate.',
             verifiedUsageRecords: [],
@@ -203,6 +154,7 @@ export class GeminiProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: false,
             serviceUnavailable: true,
             error: `Google Cloud Monitoring service unavailable (HTTP ${response.status}).`,
@@ -246,6 +198,7 @@ export class GeminiProvider implements ProviderAdapter {
             ok: true,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: false,
             error: null,
             verifiedUsageRecords: records,
@@ -275,6 +228,7 @@ export class GeminiProvider implements ProviderAdapter {
       ok: true,
       latencyMs: conn.latencyMs,
       modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
       authExpired: false,
       error: null,
       verifiedUsageRecords: [],
@@ -288,23 +242,19 @@ export class GeminiProvider implements ProviderAdapter {
 
   public async sendChat(
     auth: DecryptedProviderAuth,
-    messages: Array<{ role: 'user' | 'assistant'; content: string }>
+    messages: ChatTurn[],
+    options: ChatRequestOptions = {}
   ): Promise<ProviderChatResult> {
     if (!auth.apiKey) {
-      return {
-        ok: false,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-        error: 'Connect a Google Gemini API key to use Quick AI Chat.',
-      };
+      return chatFailure('Connect a Google Gemini API key to use Quick AI Chat.');
     }
 
-    const modelName = auth.model || 'gemini-2.0-flash';
+    const modelName = auth.model || DEFAULT_MODEL.gemini;
+    const stream = Boolean(options.onDelta);
+    const endpoint = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
     try {
       const { response } = await fetchWithRetry(
-        `${GEMINI_BASE}/models/${encodeURIComponent(modelName)}:generateContent`,
+        `${GEMINI_BASE}/models/${encodeURIComponent(modelName)}:${endpoint}`,
         {
           method: 'POST',
           headers: {
@@ -324,56 +274,65 @@ export class GeminiProvider implements ProviderAdapter {
               parts: [{ text: m.content }],
             })),
           }),
+          baseDelayMs: this.retryBaseDelayMs,
           fetchImpl: this.fetchImpl,
         }
       );
 
-      if (response.status === 401 || response.status === 403) {
-        return {
-          ok: false,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          error: 'Google Gemini authentication failed. Verify your API key.',
-          authExpired: true,
-        };
+      let text = '';
+      let inputTokens = 0;
+      let outputTokens = 0;
+      let totalTokens = 0;
+      let streamed = false;
+
+      if (stream && response.ok && isEventStream(response)) {
+        // N-06: streamGenerateContent (alt=sse). Each chunk adds text; usageMetadata is cumulative.
+        streamed = true;
+        let sawChunk = false;
+        for await (const evt of iterateSseEvents(response.body)) {
+          const chunk = parseSseJson(evt.data, geminiStreamChunkSchema);
+          if (!chunk) continue;
+          sawChunk = true;
+          if (chunk.error) {
+            return chatFailure(`Google Gemini stream error: ${chunk.error.message ?? 'unknown error'}`);
+          }
+          const piece = chunk.candidates[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+          if (piece) {
+            text += piece;
+            options.onDelta?.(piece);
+          }
+          if (chunk.usageMetadata) {
+            inputTokens = chunk.usageMetadata.promptTokenCount;
+            outputTokens = chunk.usageMetadata.candidatesTokenCount;
+            totalTokens = chunk.usageMetadata.totalTokenCount;
+          }
+        }
+        if (!sawChunk) return chatFailure('Unexpected response format from Google Gemini API.');
+        text = text.trim();
+        if (!totalTokens) totalTokens = inputTokens + outputTokens;
+      } else {
+        const res = await handleJsonResponse(response, geminiGenerateResponseSchema, {
+          auth: 'Google Gemini authentication failed. Verify your API key.',
+          rateLimited: 'Google Gemini rate limit reached. Please wait a moment and try again.',
+          serviceUnavailable: (status) =>
+            `Google Gemini service unavailable (HTTP ${status}). Please try again shortly.`,
+          httpError: (status) => `Google Gemini API error (HTTP ${status}).`,
+          malformedJson: 'Invalid API response from Google Gemini (malformed JSON).',
+          invalidSchema: 'Unexpected response format from Google Gemini API.',
+        });
+        if (!res.ok) {
+          return chatFailure(res.error, res.authExpired ? { authExpired: true } : {});
+        }
+        text =
+          res.data.candidates[0]?.content?.parts
+            ?.map((p) => p.text ?? '')
+            .join('\n')
+            .trim() ?? '';
+        inputTokens = res.data.usageMetadata?.promptTokenCount ?? 0;
+        outputTokens = res.data.usageMetadata?.candidatesTokenCount ?? 0;
+        totalTokens = res.data.usageMetadata?.totalTokenCount ?? inputTokens + outputTokens;
+        if (text) options.onDelta?.(text);
       }
-
-      if (!response.ok) {
-        return {
-          ok: false,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          error: `Google Gemini API error (HTTP ${response.status}).`,
-        };
-      }
-
-      const json = await response.json();
-      const parsed = geminiGenerateResponseSchema.safeParse(json);
-      if (!parsed.success) {
-        return {
-          ok: false,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          error: 'Unexpected response format from Google Gemini API.',
-        };
-      }
-
-      const text =
-        parsed.data.candidates[0]?.content?.parts
-          ?.map((p) => p.text ?? '')
-          .join('\n')
-          .trim() ?? '';
-
-      const inputTokens = parsed.data.usageMetadata?.promptTokenCount ?? 0;
-      const outputTokens = parsed.data.usageMetadata?.candidatesTokenCount ?? 0;
-      const totalTokens =
-        parsed.data.usageMetadata?.totalTokenCount ?? inputTokens + outputTokens;
 
       return {
         ok: true,
@@ -382,17 +341,12 @@ export class GeminiProvider implements ProviderAdapter {
         inputTokens,
         outputTokens,
         totalTokens,
-        estimatedCostUsd: (inputTokens * 0.1 + outputTokens * 0.4) / 1_000_000,
+        estimatedCostUsd:
+          estimateCostUsd('gemini', modelName, inputTokens, outputTokens).costUsd ?? 0,
+        streamed,
       };
     } catch (err) {
-      return {
-        ok: false,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-        error: err instanceof Error ? err.message : 'Google Gemini chat request failed.',
-      };
+      return chatFailureFromError(err, 'Google Gemini chat request failed.', 'Google Gemini');
     }
   }
 }

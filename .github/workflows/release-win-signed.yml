@@ -42,6 +42,12 @@ jobs:
           npm run typecheck
           npm test
 
+      - name: Every UI string exists in every language (N-12 / BUG-05)
+        run: npm run i18n:check
+
+      - name: Docs metrics match CI (R-14)
+        run: npm run docs:metrics:check
+
       - name: Azure Login (OIDC — Azure Trusted Signing)
         if: ${{ (github.event.inputs.signing_provider || 'azure_trusted_signing') == 'azure_trusted_signing' && secrets.AZURE_CLIENT_ID != '' }}
         uses: azure/login@v2

@@ -8,9 +8,45 @@ export interface SafeStorageBackend {
   mechanismName: string;
 }
 
+export const VAULT_UNAVAILABLE_MECHANISM = 'Unavailable (OS credential protection not available)';
+
+export const VAULT_UNAVAILABLE_MESSAGE =
+  'Windows credential protection (DPAPI) is not available on this device, so AI Genie will not store API keys. ' +
+  'Keys are never saved with a weaker local key. Sign in to your normal Windows user account (not a temporary or ' +
+  'service profile) and restart AI Genie, then try again.';
+
+export class VaultUnavailableError extends Error {
+  constructor() {
+    super(VAULT_UNAVAILABLE_MESSAGE);
+    this.name = 'VaultUnavailableError';
+  }
+}
+
 /**
- * Fallback authenticated encryption (AES-256-GCM) used only in headless test environments
- * where Electron's safeStorage (Windows DPAPI) is unavailable.
+ * SEC-03: the deterministic fallback key is derived from data any local process can read
+ * (hostname + username), so it is only allowed when running under the test runner.
+ */
+export function isTestEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.VITEST === 'true' || env.NODE_ENV === 'test';
+}
+
+/** Backend used in production when OS encryption is unavailable: refuses to encrypt or decrypt. */
+function createUnavailableBackend(): SafeStorageBackend {
+  return {
+    mechanismName: VAULT_UNAVAILABLE_MECHANISM,
+    isEncryptionAvailable: () => false,
+    encryptString: () => {
+      throw new VaultUnavailableError();
+    },
+    decryptString: () => {
+      throw new VaultUnavailableError();
+    },
+  };
+}
+
+/**
+ * Fallback authenticated encryption (AES-256-GCM) used ONLY in headless test environments
+ * (see isTestEnvironment) where Electron's safeStorage (Windows DPAPI) is unavailable.
  */
 function createFallbackAesBackend(saltSeed?: string): SafeStorageBackend {
   const seed =
@@ -49,11 +85,19 @@ function createFallbackAesBackend(saltSeed?: string): SafeStorageBackend {
 export class CredentialVault {
   private backend: SafeStorageBackend;
 
-  constructor(customBackend?: SafeStorageBackend) {
+  constructor(customBackend?: SafeStorageBackend, env: NodeJS.ProcessEnv = process.env) {
     if (customBackend) {
       this.backend = customBackend;
+      return;
+    }
+    const osBackend = this.resolveElectronSafeStorage();
+    if (osBackend) {
+      this.backend = osBackend;
+    } else if (isTestEnvironment(env)) {
+      this.backend = createFallbackAesBackend();
     } else {
-      this.backend = this.resolveElectronSafeStorage() ?? createFallbackAesBackend();
+      // Fail closed: never silently fall back to a predictable key in production.
+      this.backend = createUnavailableBackend();
     }
   }
 
@@ -100,8 +144,16 @@ export class CredentialVault {
     };
   }
 
+  public isAvailable(): boolean {
+    return this.backend.isEncryptionAvailable();
+  }
+
+  /** Throws VaultUnavailableError when OS credential protection is not available. */
   public encrypt(secret: string): string {
     if (!secret) return '';
+    if (!this.backend.isEncryptionAvailable()) {
+      throw new VaultUnavailableError();
+    }
     const buf = this.backend.encryptString(secret);
     return buf.toString('base64');
   }

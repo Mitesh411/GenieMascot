@@ -14,6 +14,39 @@ import type {
   UsageUnit,
 } from '@shared/types';
 import { logger } from '@main/security/Logger';
+import { DEFAULT_MODEL, LEGACY_DEFAULT_MODELS } from '@shared/modelCatalog';
+import { PROVIDER_IDS, getProviderManifest, mapProviders } from '@shared/providerRegistry';
+import { LATEST_SCHEMA_VERSION, getUserVersion, pendingMigrations, runMigrations } from './migrations';
+
+export interface StoredConversationRow {
+  id: number;
+  providerId: ProviderId;
+  title: string;
+  titleEncrypted: boolean;
+  origin: 'chat' | 'quick_action' | 'bubble';
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export interface StoredChatRow {
+  id: number;
+  providerId: ProviderId;
+  conversationId: number | null;
+  role: 'user' | 'assistant';
+  content: string;
+  encrypted: boolean;
+  tokensUsed: number;
+  modelName: string | null;
+  createdAt: string;
+}
+
+export interface PruneResult {
+  chatMessages: number;
+  conversations: number;
+  usageRecords: number;
+  notifications: number;
+}
 
 export interface StoredProviderRow {
   providerId: ProviderId;
@@ -37,41 +70,23 @@ export interface StoredProviderRow {
   availableModelsCount: number | null;
 }
 
-const DEFAULT_PROVIDERS: Array<Omit<StoredProviderRow, 'encryptedApiKey' | 'encryptedAdminKey' | 'maskedApiKey' | 'maskedAdminKey' | 'organizationId' | 'projectId' | 'lastSyncAt' | 'lastError' | 'healthLatencyMs' | 'availableModelsCount'>> = [
-  {
-    providerId: 'claude',
-    authMethod: 'api_key',
+type DefaultProviderRow = Omit<StoredProviderRow, 'encryptedApiKey' | 'encryptedAdminKey' | 'maskedApiKey' | 'maskedAdminKey' | 'organizationId' | 'projectId' | 'lastSyncAt' | 'lastError' | 'healthLatencyMs' | 'availableModelsCount'>;
+
+/** L-01: one default row per registered provider, from its manifest (reset schedule, unit). */
+const DEFAULT_PROVIDERS: DefaultProviderRow[] = PROVIDER_IDS.map((id) => {
+  const manifest = getProviderManifest(id);
+  return {
+    providerId: id,
+    authMethod: manifest.authModes[0].method,
     status: 'disconnected',
-    model: 'claude-3-5-sonnet-latest',
+    model: DEFAULT_MODEL[id],
     customDailyLimit: null,
     customWeeklyLimit: null,
-    quotaUnit: 'requests',
-    resetScheduleType: 'provider_header',
+    quotaUnit: manifest.defaultQuotaUnit,
+    resetScheduleType: manifest.resetSchedule.default,
     resetHour: 0,
-  },
-  {
-    providerId: 'gemini',
-    authMethod: 'api_key',
-    status: 'disconnected',
-    model: 'gemini-2.0-flash',
-    customDailyLimit: null,
-    customWeeklyLimit: null,
-    quotaUnit: 'requests',
-    resetScheduleType: 'daily_pacific', // Gemini AI Studio RPD resets at midnight Pacific Time
-    resetHour: 0,
-  },
-  {
-    providerId: 'codex',
-    authMethod: 'api_key',
-    status: 'disconnected',
-    model: 'gpt-4o-mini',
-    customDailyLimit: null,
-    customWeeklyLimit: null,
-    quotaUnit: 'requests',
-    resetScheduleType: 'provider_header',
-    resetHour: 0,
-  },
-];
+  };
+});
 
 export class DatabaseService {
   private sql: SqlJsStatic | null = null;
@@ -104,6 +119,7 @@ export class DatabaseService {
       locateFile: () => wasmPath,
     });
 
+    let loadedFromDisk = false;
     if (dbFilePath && fs.existsSync(dbFilePath)) {
       try {
         const fileBuffer = fs.readFileSync(dbFilePath);
@@ -119,26 +135,48 @@ export class DatabaseService {
           throw new Error(`SQLite integrity_check failed: ${checkResult}`);
         }
         this.db = candidate;
-        this.runMigrations();
-        this.seedDefaults();
+        loadedFromDisk = true;
         logger.info('Database', `Loaded SQLite database from ${dbFilePath}`);
       } catch (err) {
         logger.error('Database', 'Corrupted SQLite database detected; quarantining and recovering', err);
         this.quarantineCorruptFile(dbFilePath);
         this.db = new this.sql.Database();
         this.recoveredFromCorruption = true;
-        this.runMigrations();
-        this.seedDefaults();
       }
     } else {
       this.db = new this.sql.Database();
-      this.runMigrations();
-      this.seedDefaults();
       logger.info('Database', 'Initialized new SQLite database');
     }
 
+    // N-11: migrations run outside the corruption handler. A failed migration rolls back and
+    // throws (MigrationError / NewerSchemaError) without touching the file on disk, so a bug in
+    // a migration can never be mistaken for corruption and quarantine the user's data.
+    if (loadedFromDisk && dbFilePath && pendingMigrations(this.db).length > 0) {
+      this.backupBeforeMigration(dbFilePath);
+    }
+    this.applySchema();
+    this.seedDefaults();
+
     this.persist();
   }
+
+  /** Copies the on-disk database before upgrading its schema (overwrites the previous copy). */
+  private backupBeforeMigration(dbFilePath: string): void {
+    try {
+      const from = getUserVersion(this.ensureDb());
+      const backupPath = `${dbFilePath}.v${from}.bak`;
+      fs.copyFileSync(dbFilePath, backupPath);
+      logger.info('Database', `Backed up schema v${from} database to ${backupPath} before migrating`);
+    } catch (err) {
+      logger.warn('Database', 'Could not back up database before migrating', err);
+    }
+  }
+
+  public getSchemaVersion(): number {
+    return getUserVersion(this.ensureDb());
+  }
+
+  public static readonly LATEST_SCHEMA_VERSION = LATEST_SCHEMA_VERSION;
 
   private quarantineCorruptFile(filePath: string): void {
     try {
@@ -167,7 +205,7 @@ export class DatabaseService {
     this.db = new this.sql.Database();
     this.recoveredFromCorruption = false;
     this.corruptionBackupPath = null;
-    this.runMigrations();
+    this.applySchema();
     this.seedDefaults();
     this.markDirty();
     this.persist();
@@ -197,99 +235,29 @@ export class DatabaseService {
     return this.db;
   }
 
-  private runMigrations(): void {
-    const db = this.ensureDb();
-    db.run(`
-      CREATE TABLE IF NOT EXISTS provider_configs (
-        provider_id TEXT PRIMARY KEY,
-        auth_method TEXT NOT NULL DEFAULT 'api_key',
-        status TEXT NOT NULL DEFAULT 'disconnected',
-        encrypted_api_key TEXT,
-        encrypted_admin_key TEXT,
-        masked_api_key TEXT,
-        masked_admin_key TEXT,
-        organization_id TEXT,
-        project_id TEXT,
-        model TEXT NOT NULL,
-        custom_daily_limit REAL,
-        custom_weekly_limit REAL,
-        quota_unit TEXT NOT NULL DEFAULT 'requests',
-        reset_schedule_type TEXT NOT NULL DEFAULT 'provider_header',
-        reset_hour INTEGER NOT NULL DEFAULT 0,
-        last_sync_at TEXT,
-        last_error TEXT,
-        health_latency_ms INTEGER,
-        available_models_count INTEGER
-      );
-
-      CREATE TABLE IF NOT EXISTS usage_records (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        provider_id TEXT NOT NULL,
-        recorded_at TEXT NOT NULL,
-        requests_count INTEGER NOT NULL DEFAULT 0,
-        input_tokens INTEGER NOT NULL DEFAULT 0,
-        output_tokens INTEGER NOT NULL DEFAULT 0,
-        total_tokens INTEGER NOT NULL DEFAULT 0,
-        cost_usd REAL NOT NULL DEFAULT 0,
-        provenance TEXT NOT NULL,
-        source TEXT NOT NULL,
-        model_name TEXT,
-        metadata_json TEXT
-      );
-      CREATE INDEX IF NOT EXISTS idx_usage_provider_date ON usage_records(provider_id, recorded_at);
-
-      CREATE TABLE IF NOT EXISTS quota_snapshots (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        provider_id TEXT NOT NULL,
-        captured_at TEXT NOT NULL,
-        daily_used REAL,
-        daily_limit REAL,
-        daily_remaining REAL,
-        weekly_used REAL,
-        weekly_limit REAL,
-        weekly_remaining REAL,
-        unit TEXT NOT NULL DEFAULT 'requests',
-        reset_at TEXT,
-        provenance TEXT NOT NULL,
-        provenance_detail TEXT NOT NULL,
-        raw_headers_json TEXT
-      );
-      CREATE INDEX IF NOT EXISTS idx_quota_provider_captured ON quota_snapshots(provider_id, captured_at);
-
-      CREATE TABLE IF NOT EXISTS notification_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        provider_id TEXT NOT NULL,
-        category TEXT NOT NULL,
-        threshold INTEGER,
-        dedupe_key TEXT,
-        title TEXT NOT NULL,
-        message TEXT NOT NULL,
-        sent_at TEXT NOT NULL,
-        acknowledged INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE INDEX IF NOT EXISTS idx_notif_dedupe ON notification_history(dedupe_key, sent_at);
-
-      CREATE TABLE IF NOT EXISTS chat_messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        provider_id TEXT NOT NULL,
-        role TEXT NOT NULL,
-        content TEXT NOT NULL,
-        tokens_used INTEGER NOT NULL DEFAULT 0,
-        model_name TEXT,
-        created_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_chat_provider ON chat_messages(provider_id, created_at);
-
-      CREATE TABLE IF NOT EXISTS app_settings (
-        key TEXT PRIMARY KEY,
-        value_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-    `);
+  private applySchema(): void {
+    // N-10: overwrite deleted/updated content instead of leaving it in free pages, so deleted
+    // or newly encrypted chat text does not linger in the database file.
+    this.ensureDb().run('PRAGMA secure_delete = ON');
+    const result = runMigrations(this.ensureDb());
+    if (result.applied.length > 0) {
+      logger.info('Database', `Schema migrated v${result.from} -> v${result.to} (${result.applied.join(', ')})`);
+    }
   }
 
   private seedDefaults(): void {
     const db = this.ensureDb();
+    // R-11: move providers that were never configured off retired hard-coded default models.
+    // Rows with stored keys keep whatever model the user chose.
+    for (const def of DEFAULT_PROVIDERS) {
+      for (const legacy of LEGACY_DEFAULT_MODELS[def.providerId]) {
+        db.run(
+          `UPDATE provider_configs SET model = ?
+           WHERE provider_id = ? AND model = ? AND encrypted_api_key IS NULL AND encrypted_admin_key IS NULL`,
+          [def.model, def.providerId, legacy]
+        );
+      }
+    }
     for (const def of DEFAULT_PROVIDERS) {
       db.run(
         `INSERT OR IGNORE INTO provider_configs
@@ -454,11 +422,7 @@ export class DatabaseService {
   }
 
   public getAllProviderRows(): Record<ProviderId, StoredProviderRow> {
-    return {
-      claude: this.getProviderRow('claude'),
-      gemini: this.getProviderRow('gemini'),
-      codex: this.getProviderRow('codex'),
-    };
+    return mapProviders((id) => this.getProviderRow(id));
   }
 
   public upsertProviderRow(row: StoredProviderRow): void {
@@ -787,48 +751,261 @@ export class DatabaseService {
   }
 
   // --- Chat Messages ---
-  public insertChatMessage(msg: Omit<ChatMessage, 'id'>): ChatMessage {
+  /**
+   * Inserts one chat message. `content` is stored as given; callers that encrypt (ChatStore)
+   * pass ciphertext with `encrypted: true`.
+   */
+  public insertChatMessage(
+    msg: Omit<ChatMessage, 'id'> & { conversationId?: number | null; encrypted?: boolean }
+  ): ChatMessage {
     const db = this.ensureDb();
     db.run(
-      `INSERT INTO chat_messages (provider_id, role, content, tokens_used, model_name, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [msg.providerId, msg.role, msg.content, msg.tokensUsed, msg.modelName, msg.createdAt]
+      `INSERT INTO chat_messages (provider_id, conversation_id, role, content, encrypted, tokens_used, model_name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        msg.providerId,
+        msg.conversationId ?? null,
+        msg.role,
+        msg.content,
+        msg.encrypted ? 1 : 0,
+        msg.tokensUsed,
+        msg.modelName,
+        msg.createdAt,
+      ]
     );
     const idResult = db.exec('SELECT last_insert_rowid() as id');
     const id = Number(idResult[0]?.values[0]?.[0] ?? 0);
+    if (msg.conversationId) {
+      db.run('UPDATE conversations SET updated_at = ? WHERE id = ?', [msg.createdAt, msg.conversationId]);
+    }
     this.schedulePersist();
-    return { id, ...msg };
+    const { encrypted: _encrypted, ...rest } = msg;
+    return { id, ...rest, conversationId: msg.conversationId ?? null };
   }
 
-  public getChatMessages(providerId: ProviderId, limit = 60): ChatMessage[] {
-    const db = this.ensureDb();
-    const stmt = db.prepare(
-      'SELECT * FROM chat_messages WHERE provider_id = ? ORDER BY created_at ASC LIMIT ?'
-    );
-    stmt.bind([providerId, limit]);
-    const list: ChatMessage[] = [];
+  private mapChatRow(o: Record<string, unknown>): StoredChatRow {
+    return {
+      id: Number(o.id),
+      providerId: String(o.provider_id) as ProviderId,
+      conversationId: o.conversation_id === null || o.conversation_id === undefined ? null : Number(o.conversation_id),
+      role: String(o.role) as 'user' | 'assistant',
+      content: String(o.content),
+      encrypted: Number(o.encrypted ?? 0) === 1,
+      tokensUsed: Number(o.tokens_used),
+      modelName: o.model_name ? String(o.model_name) : null,
+      createdAt: String(o.created_at),
+    };
+  }
+
+  private queryChatRows(sql: string, params: Array<string | number>): StoredChatRow[] {
+    const stmt = this.ensureDb().prepare(sql);
+    stmt.bind(params);
+    const list: StoredChatRow[] = [];
     try {
-      while (stmt.step()) {
-        const o = stmt.getAsObject();
-        list.push({
-          id: Number(o.id),
-          providerId: String(o.provider_id) as ProviderId,
-          role: String(o.role) as 'user' | 'assistant',
-          content: String(o.content),
-          tokensUsed: Number(o.tokens_used),
-          modelName: o.model_name ? String(o.model_name) : null,
-          createdAt: String(o.created_at),
-        });
-      }
+      while (stmt.step()) list.push(this.mapChatRow(stmt.getAsObject()));
       return list;
     } finally {
       stmt.free();
     }
   }
 
+  /** Newest `limit` messages for a provider across conversations, oldest-first (raw storage form). */
+  public getChatMessages(providerId: ProviderId, limit = 60): ChatMessage[] {
+    // BUG-02: take the NEWEST `limit` rows, then return them oldest-first for display/context.
+    // `id` breaks ties between messages saved within the same millisecond.
+    return this.queryChatRows(
+      `SELECT * FROM (
+         SELECT * FROM chat_messages WHERE provider_id = ?
+         ORDER BY created_at DESC, id DESC LIMIT ?
+       ) ORDER BY created_at ASC, id ASC`,
+      [providerId, limit]
+    ).map(({ encrypted: _e, ...m }) => m);
+  }
+
+  /** Newest `limit` messages of one conversation, oldest-first, with the encryption flag. */
+  public getConversationChatRows(conversationId: number, limit = 60): StoredChatRow[] {
+    return this.queryChatRows(
+      `SELECT * FROM (
+         SELECT * FROM chat_messages WHERE conversation_id = ?
+         ORDER BY created_at DESC, id DESC LIMIT ?
+       ) ORDER BY created_at ASC, id ASC`,
+      [conversationId, limit]
+    );
+  }
+
+  /** Every message of a provider (or all providers), for search and re-encryption. */
+  public getAllChatRows(providerId?: ProviderId): StoredChatRow[] {
+    return providerId
+      ? this.queryChatRows('SELECT * FROM chat_messages WHERE provider_id = ? ORDER BY created_at ASC, id ASC', [providerId])
+      : this.queryChatRows('SELECT * FROM chat_messages ORDER BY created_at ASC, id ASC', []);
+  }
+
+  public updateChatMessageContent(id: number, content: string, encrypted: boolean): void {
+    this.ensureDb().run('UPDATE chat_messages SET content = ?, encrypted = ? WHERE id = ?', [
+      content,
+      encrypted ? 1 : 0,
+      id,
+    ]);
+    this.schedulePersist();
+  }
+
   public clearChatMessages(providerId: ProviderId): void {
     const db = this.ensureDb();
     db.run('DELETE FROM chat_messages WHERE provider_id = ?', [providerId]);
+    db.run('DELETE FROM conversations WHERE provider_id = ?', [providerId]);
     this.schedulePersist();
+  }
+
+  // --- Conversations (N-07) ---
+  private mapConversationRow(o: Record<string, unknown>): StoredConversationRow {
+    const origin = String(o.origin);
+    return {
+      id: Number(o.id),
+      providerId: String(o.provider_id) as ProviderId,
+      title: String(o.title),
+      titleEncrypted: Number(o.title_encrypted ?? 0) === 1,
+      origin: origin === 'quick_action' || origin === 'bubble' ? origin : 'chat',
+      createdAt: String(o.created_at),
+      updatedAt: String(o.updated_at),
+      messageCount: Number(o.message_count ?? 0),
+    };
+  }
+
+  private queryConversations(where: string, params: Array<string | number>): StoredConversationRow[] {
+    const stmt = this.ensureDb().prepare(
+      `SELECT c.*, (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id) AS message_count
+       FROM conversations c ${where}
+       ORDER BY c.updated_at DESC, c.id DESC`
+    );
+    stmt.bind(params);
+    const list: StoredConversationRow[] = [];
+    try {
+      while (stmt.step()) list.push(this.mapConversationRow(stmt.getAsObject()));
+      return list;
+    } finally {
+      stmt.free();
+    }
+  }
+
+  public createConversation(input: {
+    providerId: ProviderId;
+    title: string;
+    titleEncrypted: boolean;
+    origin: 'chat' | 'quick_action' | 'bubble';
+    createdAt: string;
+  }): StoredConversationRow {
+    const db = this.ensureDb();
+    db.run(
+      `INSERT INTO conversations (provider_id, title, title_encrypted, origin, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [input.providerId, input.title, input.titleEncrypted ? 1 : 0, input.origin, input.createdAt, input.createdAt]
+    );
+    const id = Number(db.exec('SELECT last_insert_rowid() as id')[0]?.values[0]?.[0] ?? 0);
+    this.schedulePersist();
+    return { id, ...input, updatedAt: input.createdAt, messageCount: 0 };
+  }
+
+  public listConversations(providerId?: ProviderId): StoredConversationRow[] {
+    return providerId ? this.queryConversations('WHERE c.provider_id = ?', [providerId]) : this.queryConversations('', []);
+  }
+
+  public getConversation(id: number): StoredConversationRow | null {
+    return this.queryConversations('WHERE c.id = ?', [id])[0] ?? null;
+  }
+
+  public updateConversationTitle(id: number, title: string, encrypted: boolean): void {
+    this.ensureDb().run('UPDATE conversations SET title = ?, title_encrypted = ? WHERE id = ?', [
+      title,
+      encrypted ? 1 : 0,
+      id,
+    ]);
+    this.schedulePersist();
+  }
+
+  public deleteConversation(id: number): void {
+    const db = this.ensureDb();
+    db.run('DELETE FROM chat_messages WHERE conversation_id = ?', [id]);
+    db.run('DELETE FROM conversations WHERE id = ?', [id]);
+    this.schedulePersist();
+  }
+
+  /** Rebuilds the database file so no stale pages (e.g. pre-encryption plaintext) remain. */
+  public vacuum(): void {
+    this.ensureDb().run('VACUUM');
+    this.markDirty();
+    this.persist();
+  }
+
+  /** Deletes the `*.v<N>.bak` copies written before schema migrations. Returns how many. */
+  public removeMigrationBackups(): number {
+    if (!this.dbFilePath) return 0;
+    const dir = path.dirname(this.dbFilePath);
+    const base = path.basename(this.dbFilePath);
+    let removed = 0;
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (name.startsWith(`${base}.v`) && name.endsWith('.bak')) {
+          fs.rmSync(path.join(dir, name), { force: true });
+          removed++;
+        }
+      }
+    } catch (err) {
+      logger.warn('Database', 'Could not remove migration backups', err);
+    }
+    return removed;
+  }
+
+  // --- Retention (N-10 / PERF-05) ---
+  /**
+   * Deletes chat messages and usage records older than the given cutoffs, removes conversations
+   * left empty by that, and keeps only the newest `keepNotifications` notification rows.
+   */
+  public pruneHistory(cutoffs: {
+    chatBeforeIso: string | null;
+    usageBeforeIso: string | null;
+    keepNotifications: number;
+  }): PruneResult {
+    const db = this.ensureDb();
+    const count = (sql: string, params: Array<string | number> = []) => {
+      const stmt = db.prepare(sql);
+      stmt.bind(params);
+      try {
+        return stmt.step() ? Number(stmt.get()[0] ?? 0) : 0;
+      } finally {
+        stmt.free();
+      }
+    };
+    const result: PruneResult = { chatMessages: 0, conversations: 0, usageRecords: 0, notifications: 0 };
+
+    if (cutoffs.chatBeforeIso) {
+      result.chatMessages = count('SELECT COUNT(*) FROM chat_messages WHERE created_at < ?', [cutoffs.chatBeforeIso]);
+      db.run('DELETE FROM chat_messages WHERE created_at < ?', [cutoffs.chatBeforeIso]);
+      result.conversations = count(
+        'SELECT COUNT(*) FROM conversations c WHERE NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = c.id) AND c.updated_at < ?',
+        [cutoffs.chatBeforeIso]
+      );
+      db.run(
+        'DELETE FROM conversations WHERE NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = conversations.id) AND updated_at < ?',
+        [cutoffs.chatBeforeIso]
+      );
+    }
+    if (cutoffs.usageBeforeIso) {
+      result.usageRecords = count('SELECT COUNT(*) FROM usage_records WHERE recorded_at < ?', [cutoffs.usageBeforeIso]);
+      db.run('DELETE FROM usage_records WHERE recorded_at < ?', [cutoffs.usageBeforeIso]);
+    }
+    const keep = Math.max(0, Math.trunc(cutoffs.keepNotifications));
+    result.notifications = Math.max(0, count('SELECT COUNT(*) FROM notification_history') - keep);
+    if (result.notifications > 0) {
+      db.run(
+        `DELETE FROM notification_history WHERE id NOT IN (
+           SELECT id FROM notification_history ORDER BY sent_at DESC, id DESC LIMIT ?
+         )`,
+        [keep]
+      );
+    }
+    if (result.chatMessages + result.conversations + result.usageRecords + result.notifications > 0) {
+      this.schedulePersist();
+    }
+    return result;
   }
 }

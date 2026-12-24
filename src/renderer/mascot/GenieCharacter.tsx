@@ -107,6 +107,10 @@ interface GenieCharacterProps {
   speed: number;
   paused: boolean;
   isHovered: boolean;
+  /** N-06: 0–1 mouth opening while a streamed reply arrives ('speaking'). */
+  speechLevel?: number;
+  /** N-13: keep poses but drop looping motion. */
+  reducedMotion?: boolean;
 }
 
 export const GenieCharacter: React.FC<GenieCharacterProps> = ({
@@ -116,11 +120,16 @@ export const GenieCharacter: React.FC<GenieCharacterProps> = ({
   blinking,
   microExpression,
   speed,
-  paused,
+  paused: pausedProp,
   isHovered,
+  speechLevel = 0,
+  reducedMotion = false,
 }) => {
   const p = PALETTES[appearance];
+  // N-13 / N-15: looping motion stops when paused or when the user prefers reduced motion.
+  const paused = pausedProp || reducedMotion;
   const dur = (base: number) => (paused ? 0 : Math.max(0.15, base / speed));
+  const isSpeaking = animation === 'speaking';
 
   const isSleeping = animation === 'sleeping';
   const isLaughing = animation === 'laugh';
@@ -180,6 +189,23 @@ export const GenieCharacter: React.FC<GenieCharacterProps> = ({
 
   // Mouth path based on emotion
   const renderMouth = () => {
+    if (isSpeaking) {
+      // Mouth opens with the streamed-token pulse; a closed smile between bursts.
+      const open = Math.max(0, Math.min(1, speechLevel));
+      const ry = 1.2 + open * 6.5;
+      return (
+        <ellipse
+          cx="110"
+          cy={111 + open * 1.5}
+          rx={6 + open * 2.5}
+          ry={ry}
+          fill="#1e1b4b"
+          stroke="#e0f2fe"
+          strokeWidth="1.6"
+          style={{ transition: 'ry 90ms linear, rx 90ms linear, cy 90ms linear' }}
+        />
+      );
+    }
     if (isSleeping) {
       return (
         <path

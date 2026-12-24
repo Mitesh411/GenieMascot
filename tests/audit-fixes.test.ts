@@ -127,7 +127,7 @@ describe('SEC-02: strict production Content-Security-Policy', () => {
     expect(DEV_CSP).toContain('ws://localhost:5173');
   });
 
-  it.each(['mascot.html', 'dashboard.html'])('%s ships the strict production CSP', (file) => {
+  it.each(['mascot.html', 'dashboard.html', 'bubble.html'])('%s ships the strict production CSP', (file) => {
     const html = fs.readFileSync(path.join(root, file), 'utf8');
     const match = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]*)"/);
     expect(match?.[1]).toBe(PRODUCTION_CSP);

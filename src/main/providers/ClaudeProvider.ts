@@ -1,14 +1,28 @@
 import {
   anthropicMessageResponseSchema,
   anthropicModelsResponseSchema,
+  anthropicStreamEventSchema,
   anthropicUsageReportSchema,
 } from '@shared/schemas';
 import type { QuotaSnapshot, UsageRecord } from '@shared/types';
+import { estimateCostUsd } from '@shared/pricing';
+import { DEFAULT_MODEL, filterChatModels } from '@shared/modelCatalog';
 import {
   buildUnavailableSnapshot,
+  chatFailure,
+  chatFailureFromError,
   fetchWithRetry,
-  isNetworkOfflineError,
+  handleJsonResponse,
+  parseFiniteNumber,
   parseProviderResetHeader,
+  testFailure,
+  testFailureFromError,
+  testFailureFromResponse,
+  isEventStream,
+  iterateSseEvents,
+  parseSseJson,
+  type ChatRequestOptions,
+  type ChatTurn,
   type DecryptedProviderAuth,
   type ProviderAdapter,
   type ProviderChatResult,
@@ -37,11 +51,11 @@ export class ClaudeProvider implements ProviderAdapter {
     const tokReset = headers.get('anthropic-ratelimit-tokens-reset');
 
     return {
-      requestsLimit: reqLimit ? Number(reqLimit) : null,
-      requestsRemaining: reqRemaining ? Number(reqRemaining) : null,
+      requestsLimit: parseFiniteNumber(reqLimit),
+      requestsRemaining: parseFiniteNumber(reqRemaining),
       requestsResetAt: parseProviderResetHeader(reqReset),
-      tokensLimit: tokLimit ? Number(tokLimit) : null,
-      tokensRemaining: tokRemaining ? Number(tokRemaining) : null,
+      tokensLimit: parseFiniteNumber(tokLimit),
+      tokensRemaining: parseFiniteNumber(tokRemaining),
       tokensResetAt: parseProviderResetHeader(tokReset),
     };
   }
@@ -49,14 +63,7 @@ export class ClaudeProvider implements ProviderAdapter {
   public async testConnection(auth: DecryptedProviderAuth): Promise<ProviderTestResult> {
     const key = auth.apiKey ?? auth.adminKey;
     if (!key) {
-      return {
-        ok: false,
-        statusCode: null,
-        latencyMs: 0,
-        modelsCount: null,
-        error: 'No Anthropic API key configured.',
-        authExpired: false,
-      };
+      return testFailure('No Anthropic API key configured.');
     }
 
     try {
@@ -70,99 +77,28 @@ export class ClaudeProvider implements ProviderAdapter {
         fetchImpl: this.fetchImpl,
       });
 
-      if (response.status === 401 || response.status === 403) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Anthropic authentication expired or invalid. Please reconnect your account.',
-          authExpired: true,
-        };
-      }
+      const res = await handleJsonResponse(response, anthropicModelsResponseSchema, {
+        auth: 'Anthropic authentication expired or invalid. Please reconnect your account.',
+        rateLimited: 'Anthropic API rate limit reached after backoff retries. Please retry shortly.',
+        serviceUnavailable: (status) =>
+          `Anthropic service unavailable (HTTP ${status}). Showing cached usage.`,
+        httpError: (status) => `Anthropic API returned HTTP ${status}.`,
+        malformedJson: 'Invalid API response from Anthropic (malformed JSON).',
+        invalidSchema: 'Invalid API response from Anthropic (unexpected response schema).',
+      });
+      if (!res.ok) return testFailureFromResponse(res, latencyMs);
 
-      if (response.status === 429) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Anthropic API rate limit reached after backoff retries. Please retry shortly.',
-          authExpired: false,
-          rateLimited: true,
-        };
-      }
-
-      if (response.status >= 500) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: `Anthropic service unavailable (HTTP ${response.status}). Showing cached usage.`,
-          authExpired: false,
-          serviceUnavailable: true,
-        };
-      }
-
-      if (!response.ok) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: `Anthropic API returned HTTP ${response.status}.`,
-          authExpired: false,
-        };
-      }
-
-      let json: unknown;
-      try {
-        json = await response.json();
-      } catch {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Invalid API response from Anthropic (malformed JSON).',
-          authExpired: false,
-        };
-      }
-      const parsed = anthropicModelsResponseSchema.safeParse(json);
-      if (!parsed.success) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Invalid API response from Anthropic (unexpected response schema).',
-          authExpired: false,
-        };
-      }
       return {
         ok: true,
-        statusCode: response.status,
+        statusCode: res.status,
         latencyMs,
-        modelsCount: parsed.data.data.length,
+        modelsCount: res.data.data.length,
+        modelIds: filterChatModels('claude', res.data.data.map((m) => ({ id: m.id }))),
         error: null,
         authExpired: false,
       };
     } catch (err) {
-      const offline = isNetworkOfflineError(err);
-      return {
-        ok: false,
-        statusCode: null,
-        latencyMs: 0,
-        modelsCount: null,
-        error: offline
-          ? 'Offline — unable to reach Anthropic API. Showing cached usage.'
-          : err instanceof Error
-            ? err.message
-            : 'Unable to reach Anthropic API.',
-        authExpired: false,
-        isOffline: offline,
-      };
+      return testFailureFromError(err, 'Anthropic');
     }
   }
 
@@ -173,6 +109,7 @@ export class ClaudeProvider implements ProviderAdapter {
         ok: false,
         latencyMs: conn.latencyMs,
         modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
         authExpired: conn.authExpired,
         isOffline: conn.isOffline,
         serviceUnavailable: conn.serviceUnavailable,
@@ -211,6 +148,7 @@ export class ClaudeProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: true,
             error: 'Anthropic Admin token expired during usage refresh. Please reauthenticate.',
             verifiedUsageRecords: [],
@@ -223,6 +161,7 @@ export class ClaudeProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: false,
             serviceUnavailable: true,
             error: `Anthropic usage service unavailable (HTTP ${response.status}).`,
@@ -239,6 +178,7 @@ export class ClaudeProvider implements ProviderAdapter {
               ok: false,
               latencyMs,
               modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
               authExpired: false,
               error: 'Invalid API response from Anthropic Usage Report endpoint.',
               verifiedUsageRecords: [],
@@ -253,10 +193,17 @@ export class ClaudeProvider implements ProviderAdapter {
             for (const bucket of parsed.data.data) {
               let inputTokens = 0;
               let outputTokens = 0;
+              let costUsd = 0;
               for (const item of bucket.results) {
-                inputTokens +=
+                const itemIn =
                   (item.uncached_input_tokens ?? 0) + (item.cache_read_input_tokens ?? 0);
-                outputTokens += item.output_tokens ?? 0;
+                const itemOut = item.output_tokens ?? 0;
+                inputTokens += itemIn;
+                outputTokens += itemOut;
+                // N-01: estimate per model group; unknown models contribute no cost.
+                costUsd +=
+                  estimateCostUsd('claude', item.model, itemIn, itemOut, new Date(bucket.starting_at))
+                    .costUsd ?? 0;
               }
               const total = inputTokens + outputTokens;
               weeklyTokens += total;
@@ -269,7 +216,7 @@ export class ClaudeProvider implements ProviderAdapter {
                   inputTokens,
                   outputTokens,
                   totalTokens: total,
-                  costUsd: 0,
+                  costUsd: Math.round(costUsd * 1_000_000) / 1_000_000,
                   provenance: 'verified_provider',
                   source: 'admin_api',
                   modelName: bucket.results[0]?.model ?? null,
@@ -282,6 +229,7 @@ export class ClaudeProvider implements ProviderAdapter {
               ok: true,
               latencyMs,
               modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
               authExpired: false,
               error: null,
               verifiedUsageRecords: records,
@@ -314,6 +262,7 @@ export class ClaudeProvider implements ProviderAdapter {
       ok: true,
       latencyMs: conn.latencyMs,
       modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
       authExpired: false,
       error: null,
       verifiedUsageRecords: [],
@@ -327,18 +276,13 @@ export class ClaudeProvider implements ProviderAdapter {
 
   public async sendChat(
     auth: DecryptedProviderAuth,
-    messages: Array<{ role: 'user' | 'assistant'; content: string }>
+    messages: ChatTurn[],
+    options: ChatRequestOptions = {}
   ): Promise<ProviderChatResult> {
     if (!auth.apiKey) {
-      return {
-        ok: false,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-        error: 'Connect a standard Anthropic API key to use Quick AI Chat with Claude.',
-      };
+      return chatFailure('Connect a standard Anthropic API key to use Quick AI Chat with Claude.');
     }
+    const stream = Boolean(options.onDelta);
 
     try {
       const { response } = await fetchWithRetry(`${ANTHROPIC_BASE}/v1/messages`, {
@@ -349,62 +293,72 @@ export class ClaudeProvider implements ProviderAdapter {
           'content-type': 'application/json',
         },
         body: JSON.stringify({
-          model: auth.model || 'claude-3-5-sonnet-latest',
+          model: auth.model || DEFAULT_MODEL.claude,
           max_tokens: 1024,
           system:
             'You are AI Genie, a friendly, concise, professional desktop AI companion helping the user stay productive.',
           messages: messages.map((m) => ({ role: m.role, content: m.content })),
+          ...(stream ? { stream: true } : {}),
         }),
+        baseDelayMs: this.retryBaseDelayMs,
         fetchImpl: this.fetchImpl,
       });
 
       const rateLimits = this.extractRateLimitHeaders(response.headers);
+      let text = '';
+      let model: string | undefined;
+      let inputTokens = 0;
+      let outputTokens = 0;
+      let streamed = false;
 
-      if (response.status === 401 || response.status === 403) {
-        return {
-          ok: false,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          error: 'Anthropic authentication rejected. Verify your API key.',
-          authExpired: true,
-        };
+      if (stream && response.ok && isEventStream(response)) {
+        // N-06: Messages API streaming (message_start → content_block_delta* → message_delta → message_stop)
+        streamed = true;
+        let sawEvent = false;
+        for await (const evt of iterateSseEvents(response.body)) {
+          const e = parseSseJson(evt.data, anthropicStreamEventSchema);
+          if (!e) continue;
+          sawEvent = true;
+          if (e.type === 'error') {
+            return chatFailure(`Anthropic stream error: ${e.error?.message ?? 'unknown error'}`);
+          }
+          if (e.type === 'message_start') {
+            model = e.message?.model ?? model;
+            inputTokens = e.message?.usage?.input_tokens ?? inputTokens;
+            outputTokens = e.message?.usage?.output_tokens ?? outputTokens;
+          } else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta' && e.delta.text) {
+            text += e.delta.text;
+            options.onDelta?.(e.delta.text);
+          } else if (e.type === 'message_delta') {
+            outputTokens = e.usage?.output_tokens ?? outputTokens;
+            inputTokens = e.usage?.input_tokens ?? inputTokens;
+          }
+        }
+        if (!sawEvent) return chatFailure('Unexpected response format from Anthropic API.');
+      } else {
+        const res = await handleJsonResponse(response, anthropicMessageResponseSchema, {
+          auth: 'Anthropic authentication rejected. Verify your API key.',
+          rateLimited: 'Anthropic API rate limit reached. Please wait a moment and try again.',
+          serviceUnavailable: (status) =>
+            `Anthropic service unavailable (HTTP ${status}). Please try again shortly.`,
+          httpError: (status) => `Anthropic API error (HTTP ${status}).`,
+          malformedJson: 'Invalid API response from Anthropic (malformed JSON).',
+          invalidSchema: 'Unexpected response format from Anthropic API.',
+        });
+        if (!res.ok) {
+          return chatFailure(res.error, res.authExpired ? { authExpired: true } : {});
+        }
+        text = res.data.content
+          .filter((c) => c.type === 'text' && c.text)
+          .map((c) => c.text)
+          .join('\n');
+        model = res.data.model;
+        inputTokens = res.data.usage?.input_tokens ?? 0;
+        outputTokens = res.data.usage?.output_tokens ?? 0;
+        if (text) options.onDelta?.(text);
       }
 
-      if (!response.ok) {
-        return {
-          ok: false,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          error: `Anthropic API error (HTTP ${response.status}).`,
-        };
-      }
-
-      const json = await response.json();
-      const parsed = anthropicMessageResponseSchema.safeParse(json);
-      if (!parsed.success) {
-        return {
-          ok: false,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          error: 'Unexpected response format from Anthropic API.',
-        };
-      }
-
-      const text = parsed.data.content
-        .filter((c) => c.type === 'text' && c.text)
-        .map((c) => c.text)
-        .join('\n');
-
-      const inputTokens = parsed.data.usage?.input_tokens ?? 0;
-      const outputTokens = parsed.data.usage?.output_tokens ?? 0;
       const totalTokens = inputTokens + outputTokens;
-
       const reqLimit =
         typeof rateLimits.requestsLimit === 'number' ? rateLimits.requestsLimit : null;
       const reqRem =
@@ -434,22 +388,17 @@ export class ClaudeProvider implements ProviderAdapter {
       return {
         ok: true,
         replyText: text || '(No text returned)',
-        modelName: parsed.data.model ?? auth.model,
+        modelName: model ?? auth.model,
         inputTokens,
         outputTokens,
         totalTokens,
-        estimatedCostUsd: (inputTokens * 3 + outputTokens * 15) / 1_000_000,
+        estimatedCostUsd:
+          estimateCostUsd('claude', model ?? auth.model, inputTokens, outputTokens).costUsd ?? 0,
         rateLimitSnapshot,
+        streamed,
       };
     } catch (err) {
-      return {
-        ok: false,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-        error: err instanceof Error ? err.message : 'Anthropic chat request failed.',
-      };
+      return chatFailureFromError(err, 'Anthropic chat request failed.', 'Anthropic');
     }
   }
 }

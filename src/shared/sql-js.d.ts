@@ -7,6 +7,7 @@ declare module 'sql.js' {
     bind(values?: unknown[] | Record<string, unknown>): boolean;
     step(): boolean;
     getAsObject(params?: unknown[] | Record<string, unknown>): Record<string, unknown>;
+    get(params?: unknown[] | Record<string, unknown>): unknown[];
     free(): boolean;
   }
 

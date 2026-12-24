@@ -26,9 +26,6 @@ function getZonedMidnightWindow(now: Date, timeZone: string): { start: Date; nex
   const parts = formatter.formatToParts(now);
   const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? '0');
 
-  const y = get('year');
-  const m = get('month');
-  const d = get('day');
   const h = get('hour') === 24 ? 0 : get('hour');
   const min = get('minute');
   const sec = get('second');
@@ -49,18 +46,20 @@ function getZonedMidnightWindow(now: Date, timeZone: string): { start: Date; nex
     nextReset = new Date(start.getTime() + 25 * 60 * 60 * 1000);
   }
 
-  // Ensure deterministic date key
-  void y;
-  void m;
-  void d;
   return { start, nextReset };
 }
 
+/**
+ * @param oldestUsageInWindowIso N-04: for `rolling_24h`, the timestamp of the oldest usage record
+ *   inside the last 24 hours. The next "reset" is when that record leaves the window
+ *   (oldest + 24h). Pass null when there is no usage in the window.
+ */
 export function computeResetWindow(
   scheduleType: ResetScheduleType,
   resetHour: number,
   providerResetAtIso: string | null,
-  now: Date = new Date()
+  now: Date = new Date(),
+  oldestUsageInWindowIso: string | null = null
 ): ActiveWindowInfo {
   const safeHour = Math.max(0, Math.min(23, Math.floor(resetHour || 0)));
 
@@ -78,11 +77,18 @@ export function computeResetWindow(
   }
 
   if (scheduleType === 'rolling_24h') {
-    const start = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    // BUG-10 / N-04: no placeholder. Usage frees up when the oldest record in the window expires.
+    const dayMs = 24 * 60 * 60 * 1000;
+    const start = new Date(now.getTime() - dayMs);
+    const oldestMs = oldestUsageInWindowIso ? Date.parse(oldestUsageInWindowIso) : Number.NaN;
+    const hasUsage =
+      !Number.isNaN(oldestMs) && oldestMs >= start.getTime() && oldestMs <= now.getTime();
     return {
       windowStartIso: start.toISOString(),
-      nextResetIso: new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
-      scheduleLabel: 'Rolling 24-Hour Window',
+      nextResetIso: hasUsage ? new Date(oldestMs + dayMs).toISOString() : null,
+      scheduleLabel: hasUsage
+        ? 'Rolling 24-Hour Window (oldest usage expires next)'
+        : 'Rolling 24-Hour Window (no usage in the last 24h)',
       windowKey: `roll_${now.toISOString().slice(0, 10)}`,
     };
   }

@@ -45,6 +45,24 @@ export default defineConfig({
       input: {
         mascot: path.resolve(__dirname, 'mascot.html'),
         dashboard: path.resolve(__dirname, 'dashboard.html'),
+        bubble: path.resolve(__dirname, 'bubble.html'),
+      },
+      output: {
+        // N-15 (PERF-03): heavy libraries get their own cacheable chunks so the mascot and
+        // bubble windows never load recharts, and the dashboard's lazy tabs fetch charts only
+        // when opened. Higher priority claims shared modules first (React before the chart
+        // group can pull it in as a dependency).
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: 'vendor-motion', test: /[\\/]node_modules[\\/](framer-motion|motion-dom|motion-utils)[\\/]/, priority: 20 },
+            {
+              name: 'vendor-charts',
+              test: /[\\/]node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor|recharts-scale|lodash|react-smooth|eventemitter3|decimal\.js-light)[\\/]/,
+              priority: 10,
+            },
+          ],
+        },
       },
     },
   },

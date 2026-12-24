@@ -12,16 +12,16 @@
 
 AI Genie Mascot is a Windows desktop companion that pairs a playful animated mascot with a usage and quota monitor for Claude, Gemini and OpenAI. Its strongest asset is trust: it uses official APIs only, labels every number with where it came from (verified by the provider, estimated locally, or unavailable), and keeps all data on the user's machine.
 
-Most of the v1.0 feature set is built and tested. It is not ready for public release yet: the audit verdict is **"Ready for internal beta, not for public GA."** Four blockers are still open in the code today (verified on 2026-12-16):
+Most of the v1.0 feature set is built and tested. It is not ready for public release yet: the audit verdict is **"Ready for internal beta, not for public GA."** Four blockers were open in the code on 2026-12-16. All four are now fixed (SEC-06 on 2026-12-18; BUG-02, SEC-03 and BUG-03 on 2026-12-24, regression tests in `tests/release-blockers.test.ts`):
 
 | Blocker | Evidence in code |
 |---|---|
-| `BUG-02` Quick Chat shows the **oldest** 60 messages and sends stale context to the model | `DatabaseService.ts:806` still uses `ORDER BY created_at ASC LIMIT ?` |
-| `SEC-03` Fallback encryption key can be derived from hostname + username; the UI always shows "DPAPI Vault Active" | `CredentialVault.ts:18`, `DashboardApp.tsx:259` |
-| `BUG-03` Background polling wipes what the user is typing on the Connections form | `ConnectionsTab.tsx` effect on `activeConfig` |
+| ~~`BUG-02` Quick Chat shows the **oldest** 60 messages and sends stale context to the model~~ ✅ **FIXED** | ~~`DatabaseService.ts:806` still uses `ORDER BY created_at ASC LIMIT ?`~~ (newest N rows via `ORDER BY created_at DESC, id DESC LIMIT ?`, returned oldest-first) |
+| ~~`SEC-03` Fallback encryption key can be derived from hostname + username; the UI always shows "DPAPI Vault Active"~~ ✅ **FIXED** | ~~`CredentialVault.ts:18`, `DashboardApp.tsx:259`~~ (fallback key only under the test runner; production fails closed; badge shows the real `encryptionStatus.mechanism`) |
+| ~~`BUG-03` Background polling wipes what the user is typing on the Connections form~~ ✅ **FIXED** | ~~`ConnectionsTab.tsx` effect on `activeConfig`~~ (form reloads only on provider switch, Save or Disconnect) |
 | ~~`SEC-06` Executables are unsigned, so SmartScreen warns on install~~ ✅ **FIXED** | ~~`package.json` → `signAndEditExecutable: false`~~ (`signAndEditExecutable: true`, Azure Trusted Signing & EV/PFX pipeline in `.github/workflows/release-win-signed.yml`) |
 
-The review also turned up a gap the audit did not list: **the default model lists are out of date.** `ConnectionsTab.tsx:44` offers `claude-3-5-sonnet-latest`, `claude-3-7-sonnet-latest` and `claude-3-5-haiku-latest`, and Gemini defaults start at `gemini-2.0-flash`. New users will choose retired or old models on first run, and their first chat can fail.
+~~The review also turned up a gap the audit did not list: **the default model lists are out of date.** `ConnectionsTab.tsx:44` offers `claude-3-5-sonnet-latest`, `claude-3-7-sonnet-latest` and `claude-3-5-haiku-latest`, and Gemini defaults start at `gemini-2.0-flash`. New users will choose retired or old models on first run, and their first chat can fail.~~ ✅ **FIXED** (R-11, 2026-12-24: the model picker is filled from each provider's Models API, with current defaults in `src/shared/modelCatalog.ts`; never-configured installs are moved off the retired defaults.)
 
 **Strategy in one line:** earn trust with a GA you can ship (Q1 2027), make the Genie something people use every day (Q2), then grow from a usage monitor into the hub for your AI accounts (H2).
 
@@ -51,13 +51,13 @@ These principles come from the invariants in `Agents.md` §3. Every roadmap item
 ### Gaps limiting adoption
 | Area | Gap | User impact |
 |---|---|---|
-| Trust & security | `SEC-03`, `SEC-04`, `SEC-05` open (~~`SEC-06`~~ ✅ Fixed) | Weak protection for keys on some machines |
-| Core correctness | `BUG-02`, `BUG-03`, `BUG-04` open | Chat loses recent turns; forms reset mid-typing |
-| Freshness | Hardcoded, outdated model lists; cost always `0` (`estimatedCostUsd: 0` in providers) | First chat may fail; no idea of spend |
-| Reach | Only 25% of the UI is localized (`BUG-05`); no accessibility work | Non-English users and users with assistive needs are poorly served |
-| Delivery | No CI (`.github/` is missing), no auto-update, no lint, no coverage, no UI/E2E tests | Slow, risky releases; users stay on old builds |
-| Engagement | One chat thread per provider, no streaming, no global hotkey | Low reason to use the Genie daily beyond checking usage |
-| Docs hygiene | README/Agents.md report 38 tests in 5 suites; the audit reports 31 | Confuses contributors; numbers should come from CI |
+| Trust & security | ~~`SEC-03`, `SEC-04`, `SEC-05` open~~ (~~`SEC-03`~~ ✅, ~~`SEC-04`~~ ✅, ~~`SEC-05`~~ ✅, ~~`SEC-06`~~ ✅ Fixed) | ~~Weak protection for keys on some machines~~ |
+| Core correctness | ~~`BUG-02`, `BUG-03`, `BUG-04` open~~ (~~`BUG-02`~~ ✅, ~~`BUG-03`~~ ✅, ~~`BUG-04`~~ ✅ Fixed) | ~~Chat loses recent turns; forms reset mid-typing~~ |
+| Freshness | ~~Hardcoded, outdated model lists; cost always `0` (`estimatedCostUsd: 0` in providers)~~ ✅ Fixed (R-11 live model catalog, N-01 pricing table) | ~~First chat may fail; no idea of spend~~ |
+| Reach | ~~Only 25% of the UI is localized (`BUG-05`); no accessibility work~~ ✅ Fixed (N-12 full i18n in 6 languages with a CI key check, N-13 accessibility) | ~~Non-English users and users with assistive needs are poorly served~~ |
+| Delivery | No CI (`.github/` is missing), ~~no auto-update~~ ✅ (R-08), no lint, no coverage, ~~no UI/E2E tests~~ ✅ (N-17: React Testing Library suites + Playwright-Electron smoke test) | Slow, risky releases; users stay on old builds |
+| Engagement | ~~One chat thread per provider, no streaming, no global hotkey~~ ✅ Fixed (N-06 streaming, N-07 conversations, N-08 hotkey bubble, N-09 clipboard actions) | ~~Low reason to use the Genie daily beyond checking usage~~ |
+| Docs hygiene | ~~README/Agents.md report 38 tests in 5 suites; the audit reports 31~~ ✅ Fixed (R-14: counts generated from the Vitest run by `npm run docs:metrics`, checked in CI) | ~~Confuses contributors; numbers should come from CI~~ |
 
 ---
 
@@ -80,11 +80,11 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 ### Epic 1.1 — Close the release blockers (P0/P1)
 | ID | Item | Value | Scope | Effort |
 |---|---|---|---|---|
-| R-01 | Fail closed when DPAPI is unavailable: use the deterministic AES fallback only under `VITEST`; otherwise block saving keys and explain why. Bind the vault badge to `snapshot.encryptionStatus.mechanism` (`SEC-03`) | Removes the main way stored keys can be stolen; the UI tells the truth | `CredentialVault.ts`, `DashboardApp.tsx` | S |
-| R-02 | Return the newest N chat messages in chronological order (`BUG-02`) + a regression test with more than 60 messages | Chat and model context stay correct | `DatabaseService.ts`, tests | S |
-| R-03 | Track whether the Connections form has unsaved edits and only reset it on provider switch, Save or Disconnect (`BUG-03`) | Users stop losing typed keys | `ConnectionsTab.tsx` | S |
-| R-04 | Redact `ya29.*` and `x-*-key` in logs; add an `assertTrustedSender()` check and Zod validation to every IPC channel (`SEC-04`, `SEC-05`) | Closes log leaks and IPC abuse paths | `Logger.ts`, `index.ts`, `schemas.ts` | S–M |
-| R-05 | When Quick Chat gets a 401 or 403, broadcast the change and show the auth-expiry alert immediately; extract a shared `handleJsonResponse` (`BUG-04`, `QUAL-03`) | Expired keys show up right away; ~240 duplicated lines removed | `providers/*` | M |
+| ~~R-01~~ ✅ **FIXED** | ~~Fail closed when DPAPI is unavailable: use the deterministic AES fallback only under `VITEST`; otherwise block saving keys and explain why. Bind the vault badge to `snapshot.encryptionStatus.mechanism` (`SEC-03`)~~ | ~~Removes the main way stored keys can be stolen; the UI tells the truth~~ | ~~`CredentialVault.ts`, `DashboardApp.tsx`~~ | ~~S~~ |
+| ~~R-02~~ ✅ **FIXED** | ~~Return the newest N chat messages in chronological order (`BUG-02`) + a regression test with more than 60 messages~~ | ~~Chat and model context stay correct~~ | ~~`DatabaseService.ts`, tests~~ | ~~S~~ |
+| ~~R-03~~ ✅ **FIXED** | ~~Track whether the Connections form has unsaved edits and only reset it on provider switch, Save or Disconnect (`BUG-03`)~~ | ~~Users stop losing typed keys~~ | ~~`ConnectionsTab.tsx`~~ | ~~S~~ |
+| ~~R-04~~ ✅ **FIXED** | ~~Redact `ya29.*` and `x-*-key` in logs; add an `assertTrustedSender()` check and Zod validation to every IPC channel (`SEC-04`, `SEC-05`)~~ | ~~Closes log leaks and IPC abuse paths~~ | ~~`Logger.ts`, `index.ts`, `schemas.ts`~~ | ~~S–M~~ |
+| ~~R-05~~ ✅ **FIXED** | ~~When Quick Chat gets a 401 or 403, broadcast the change and show the auth-expiry alert immediately; extract a shared `handleJsonResponse` (`BUG-04`, `QUAL-03`)~~ | ~~Expired keys show up right away; ~240 duplicated lines removed~~ | ~~`providers/*`~~ | ~~M~~ |
 
 ### Epic 1.2 — Release engineering
 | ID | Item | Value | Effort |
@@ -98,10 +98,10 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 ### Epic 1.3 — First-run quality
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| R-11 | **Live model catalog:** fill the model picker from each provider's official Models API (already called for the model count), cache the result, and fall back to a current default list | First chat works; no code change needed when models are retired | M |
-| R-12 | **First-run onboarding wizard:** meet the Genie, connect one provider, test the connection, pick thresholds, learn the gestures | Shorter time to first value (target < 3 min) | M |
-| R-13 | **Data honesty legend:** a short explainer the first time the user sees each provenance badge, linked from every "Unavailable" state | Explains why some numbers are missing, the most likely support question | S |
-| R-14 | Generate doc metrics (test counts, suites) from CI output and fix the 38 vs 31 mismatch | Docs contributors can trust | S |
+| ~~R-11~~ ✅ **FIXED** | ~~**Live model catalog:** fill the model picker from each provider's official Models API (already called for the model count), cache the result, and fall back to a current default list~~ | ~~First chat works; no code change needed when models are retired~~ | ~~M~~ |
+| ~~R-12~~ ✅ **FIXED** | ~~**First-run onboarding wizard:** meet the Genie, connect one provider, test the connection, pick thresholds, learn the gestures~~ | ~~Shorter time to first value (target < 3 min)~~ | ~~M~~ |
+| ~~R-13~~ ✅ **FIXED** | ~~**Data honesty legend:** a short explainer the first time the user sees each provenance badge, linked from every "Unavailable" state~~ | ~~Explains why some numbers are missing, the most likely support question~~ | ~~S~~ |
+| ~~R-14~~ ✅ **FIXED** | ~~Generate doc metrics (test counts, suites) from CI output and fix the 38 vs 31 mismatch~~ | ~~Docs contributors can trust~~ | ~~S~~ |
 
 **Phase 1 success metrics:** 0 open P0/P1 · signed installer with 0 SmartScreen blocks · CI pass rate ≥ 95% · line coverage ≥ 70% in `src/main` · ≥ 80% of new users connect a provider in the first session.
 
@@ -114,31 +114,31 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 ### Epic 2.1 — Spend & forecasting intelligence
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| N-01 | **Versioned model pricing table** in `src/shared/pricing.ts`, keyed by model prefix, showing "Unknown pricing" for models not in the table (`QUAL-04`). Fills in the `estimatedCostUsd` fields that are currently always `0` | Users see spend, the most requested metric for paid APIs | M |
-| N-02 | **Burn-rate forecast:** "At today's pace you'll reach 90% at ~3:40 PM." Always labeled `local_estimated` | Users can act before they run out | M |
-| N-03 | **Budgets & caps per provider** in USD as well as tokens, with threshold alerts and a monthly roll-up | Cost control for individuals and freelancers | M |
-| N-04 | **Rolling-24h reset that reflects real usage** (oldest record + 24h) instead of the placeholder "in 60m" (`BUG-10`) | Correct countdowns | S |
-| N-05 | **Weekly digest:** the Genie presents an animated recap (top provider, trend, best and worst day) that can be exported as HTML or PDF | A weekly habit and an easy thing to share | M |
+| ~~N-01~~ ✅ **FIXED** | ~~**Versioned model pricing table** in `src/shared/pricing.ts`, keyed by model prefix, showing "Unknown pricing" for models not in the table (`QUAL-04`). Fills in the `estimatedCostUsd` fields that are currently always `0`~~ | ~~Users see spend, the most requested metric for paid APIs~~ | ~~M~~ |
+| ~~N-02~~ ✅ **FIXED** | ~~**Burn-rate forecast:** "At today's pace you'll reach 90% at ~3:40 PM." Always labeled `local_estimated`~~ | ~~Users can act before they run out~~ | ~~M~~ |
+| ~~N-03~~ ✅ **FIXED** | ~~**Budgets & caps per provider** in USD as well as tokens, with threshold alerts and a monthly roll-up~~ | ~~Cost control for individuals and freelancers~~ | ~~M~~ |
+| ~~N-04~~ ✅ **FIXED** | ~~**Rolling-24h reset that reflects real usage** (oldest record + 24h) instead of the placeholder "in 60m" (`BUG-10`)~~ | ~~Correct countdowns~~ | ~~S~~ |
+| ~~N-05~~ ✅ **FIXED** | ~~**Weekly digest:** the Genie presents an animated recap (top provider, trend, best and worst day) that can be exported as HTML or PDF~~ | ~~A weekly habit and an easy thing to share~~ | ~~M~~ |
 
 ### Epic 2.2 — A better Quick Chat
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| N-06 | **Streaming responses** over SSE, with a "speaking" animation synced to tokens | Feels faster and makes the Genie feel alive | M |
-| N-07 | **Multiple conversations per provider:** new, rename, search, delete, export to Markdown | Chat becomes a real tool | M |
-| N-08 | **Global hotkey** (e.g. `Ctrl+Alt+G`) opens a compact chat bubble next to the Genie | Quick access to AI without switching windows | S |
-| N-09 | **Quick actions from the clipboard** on the radial ring: summarize, explain, translate, fix grammar. Each runs only on an explicit click | Everyday utility | M |
-| N-10 | **Optional chat encryption at rest** with DPAPI (`SEC-07`), plus retention controls (keep 30/90/365 days or forever) (`PERF-05`) | Privacy for sensitive prompts; memory use stays bounded | M |
-| N-11 | `PRAGMA user_version` migration runner (prerequisite for N-07 and N-10) | Safe schema changes | S |
+| ~~N-06~~ ✅ **FIXED** | ~~**Streaming responses** over SSE, with a "speaking" animation synced to tokens~~ | ~~Feels faster and makes the Genie feel alive~~ | ~~M~~ |
+| ~~N-07~~ ✅ **FIXED** | ~~**Multiple conversations per provider:** new, rename, search, delete, export to Markdown~~ | ~~Chat becomes a real tool~~ | ~~M~~ |
+| ~~N-08~~ ✅ **FIXED** | ~~**Global hotkey** (e.g. `Ctrl+Alt+G`) opens a compact chat bubble next to the Genie~~ | ~~Quick access to AI without switching windows~~ | ~~S~~ |
+| ~~N-09~~ ✅ **FIXED** | ~~**Quick actions from the clipboard** on the radial ring: summarize, explain, translate, fix grammar. Each runs only on an explicit click~~ | ~~Everyday utility~~ | ~~M~~ |
+| ~~N-10~~ ✅ **FIXED** | ~~**Optional chat encryption at rest** with DPAPI (`SEC-07`), plus retention controls (keep 30/90/365 days or forever) (`PERF-05`)~~ | ~~Privacy for sensitive prompts; memory use stays bounded~~ | ~~M~~ |
+| ~~N-11~~ ✅ **FIXED** | ~~`PRAGMA user_version` migration runner (prerequisite for N-07 and N-10)~~ | ~~Safe schema changes~~ | ~~S~~ |
 
 ### Epic 2.3 — Polish, reach & accessibility
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| N-12 | **Full i18n** across all 5 tabs, mascot speech bubbles, tray and context menu; fill the missing keys in `de`/`fr`/`ja`/`hi`; add a CI check that every key exists in every language (`BUG-05`) | Non-English markets are fully served | M |
-| N-13 | **Accessibility:** keyboard navigation, ARIA labels, honor the Windows "reduce motion" setting, high-contrast theme, alt text for charts | Inclusive, and often required for enterprise purchasing | M |
-| N-14 | **Context-aware Genie:** auto-hide during full-screen apps, presentations and Focus Assist; a "Do not disturb" schedule | Keeps the "never in the way" promise | M |
-| N-15 | **Battery & idle efficiency:** stop the animation loop when paused, use sprite-based glow, cap at 30 fps when idle, lazy-load dashboard tabs (`PERF-02`, `PERF-03`) | Lower CPU and battery use; faster dashboard opening | M |
-| N-16 | Settings gaps: custom threshold input, "Reset Genie position", menu items that open the right settings section (`BUG-06`, `BUG-09`) | Fewer small annoyances | S |
-| N-17 | **UI tests** (React Testing Library) for `ConnectionsTab`, `QuickChatTab` and `SettingsTab`, plus a **Playwright-for-Electron** smoke test (click-through, tray, DPAPI round trip) | Catches the kind of bug BUG-03 was, automatically | L |
+| ~~N-12~~ ✅ **FIXED** | ~~**Full i18n** across all 5 tabs, mascot speech bubbles, tray and context menu; fill the missing keys in `de`/`fr`/`ja`/`hi`; add a CI check that every key exists in every language (`BUG-05`)~~ | ~~Non-English markets are fully served~~ | ~~M~~ |
+| ~~N-13~~ ✅ **FIXED** | ~~**Accessibility:** keyboard navigation, ARIA labels, honor the Windows "reduce motion" setting, high-contrast theme, alt text for charts~~ | ~~Inclusive, and often required for enterprise purchasing~~ | ~~M~~ |
+| ~~N-14~~ ✅ **FIXED** | ~~**Context-aware Genie:** auto-hide during full-screen apps, presentations and Focus Assist; a "Do not disturb" schedule~~ | ~~Keeps the "never in the way" promise~~ | ~~M~~ |
+| ~~N-15~~ ✅ **FIXED** | ~~**Battery & idle efficiency:** stop the animation loop when paused, use sprite-based glow, cap at 30 fps when idle, lazy-load dashboard tabs (`PERF-02`, `PERF-03`)~~ | ~~Lower CPU and battery use; faster dashboard opening~~ | ~~M~~ |
+| ~~N-16~~ ✅ **FIXED** | ~~Settings gaps: custom threshold input, "Reset Genie position", menu items that open the right settings section (`BUG-06`, `BUG-09`)~~ | ~~Fewer small annoyances~~ | ~~S~~ |
+| ~~N-17~~ ✅ **FIXED** | ~~**UI tests** (React Testing Library) for `ConnectionsTab`, `QuickChatTab` and `SettingsTab`, plus a **Playwright-for-Electron** smoke test (click-through, tray, DPAPI round trip)~~ | ~~Catches the kind of bug BUG-03 was, automatically~~ | ~~L~~ |
 
 **Phase 2 success metrics:** weekly active retention ≥ 40% (opt-in local analytics, see §9) · ≥ 30% of weekly actives use Quick Chat · idle CPU < 1% on a mid-range laptop · 100% i18n key coverage.
 
@@ -151,7 +151,7 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 ### Epic 3.1 — Provider platform
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| L-01 | **Provider plugin architecture:** replace the closed `ProviderId` union with a registry of adapters, each with a manifest (auth modes, usage capabilities, reset schedule, Zod schemas) | New providers ship in days, not weeks | L |
+| ~~L-01~~ ✅ **FIXED** | ~~**Provider plugin architecture:** replace the closed `ProviderId` union with a registry of adapters, each with a manifest (auth modes, usage capabilities, reset schedule, Zod schemas)~~ | ~~New providers ship in days, not weeks~~ | ~~L~~ |
 | L-02 | **New adapters** in priority order: Azure OpenAI, AWS Bedrock, Mistral, xAI, OpenRouter, and **local models via Ollama/LM Studio** (no quota, but local token stats) | Broader market; local-model users are a growing group | M each |
 | L-03 | **Multiple profiles and keys per provider** (e.g. Personal and Work org), with a per-profile dashboard and a combined view | Matches how professionals actually work | L |
 | L-04 | **Provider status awareness** from official public status pages: the Genie reacts to incidents and alerts are paused during an outage | Explains failures before users blame the app | M |
@@ -182,13 +182,13 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 
 | Rank | Item | Reach | Impact | Confidence | Effort | Why now |
 |---|---|---|---|---|---|---|
-| 1 | R-01…R-05 Blockers | All users | Critical | High | S–M | GA cannot ship without them |
+| 1 | ~~R-01…R-05~~ ✅ Blockers | All users | Critical | High | S–M | GA cannot ship without them |
 | 2 | ~~R-07~~ ✅ + ~~R-08~~ ✅ Signing + auto-update | All users | High | High | M | Installs stop failing; fixes actually reach users |
-| 3 | R-11 Live model catalog | All new users | High | High | M | Outdated defaults break first impressions today |
+| 3 | ~~R-11~~ ✅ Live model catalog | All new users | High | High | M | Outdated defaults break first impressions today |
 | 4 | R-06 CI | Team | High | High | M | Makes everything after it cheaper |
-| 5 | N-01/N-02 Spend + forecast | Paid-API users | High | Medium | M | The most valuable metric we don't show yet |
-| 6 | N-06/N-08 Streaming + hotkey | Chat users | Medium-High | Medium | S–M | Biggest boost to daily use |
-| 7 | L-01 Provider plugins | Future growth | High | Medium | L | Needed before L-02 and L-03 |
+| 5 | ~~N-01~~ ✅ / ~~N-02~~ ✅ Spend + forecast | Paid-API users | High | Medium | M | The most valuable metric we don't show yet |
+| 6 | ~~N-06~~ ✅ / ~~N-08~~ ✅ Streaming + hotkey | Chat users | Medium-High | Medium | S–M | Biggest boost to daily use |
+| 7 | ~~L-01~~ ✅ Provider plugins | Future growth | High | Medium | L | Needed before L-02 and L-03 |
 
 ---
 
@@ -216,7 +216,7 @@ Supporting metrics: activation (provider connected in the first session), sync s
 | Pricing table goes stale | High | Medium | Version the table, show its "as of" date in the UI, ship updates through auto-update, show "Unknown pricing" rather than guess |
 | Pressure to show "usage" that providers don't expose (e.g. consumer subscription plans) | High | High | Principle 1 cannot be broken: show `unavailable` with an explanation, never scrape |
 | Feature creep dilutes the lightweight mascot | Medium | Medium | Performance budget in CI (bundle size, idle CPU); new surfaces load lazily |
-| `sql.js` keeps the whole DB in memory as chat grows | Medium | Medium | Retention controls (N-10); evaluate `better-sqlite3` or a native SQLite build once CI builds native modules |
+| `sql.js` keeps the whole DB in memory as chat grows | Medium | Medium | ~~Retention controls (N-10)~~ ✅ shipped; evaluate `better-sqlite3` or a native SQLite build once CI builds native modules |
 | Recharts v2 is deprecated | Low | Low | Migrate to v3 together with N-15 lazy loading |
 
 ---
@@ -242,8 +242,10 @@ Supporting metrics: activation (provider connected in the first session), sync s
 
 ## 13. Immediate Next Steps (next 2 weeks)
 
-1. Triage R-01 to R-05 into the current sprint; each fix gets a regression test (follow the `tests/audit-fixes.test.ts` pattern).
+1. ~~Triage R-01 to R-05 into the current sprint; each fix gets a regression test (follow the `tests/audit-fixes.test.ts` pattern).~~ ✅ **FIXED** *(All five fixed; regression tests in `tests/release-blockers.test.ts`. R-03 is now covered by a React Testing Library test in `tests/components/ConnectionsTab.test.tsx` (N-17).)*
 2. ~~Start the code-signing certificate procurement (R-07).~~ ✅ **FIXED** *(Signing pipeline, `signAndEditExecutable: true`, and verification ready; supply org Azure Trusted Signing or EV secrets in GitHub Actions to sign releases.)*
 3. Set up the CI skeleton (R-06) so the remaining Phase 1 work merges through it.
-4. Prototype R-11 (live model catalog) and remove the outdated defaults from `ConnectionsTab.tsx`.
+4. ~~Prototype R-11 (live model catalog) and remove the outdated defaults from `ConnectionsTab.tsx`.~~ ✅ **FIXED** *(Shipped together with R-12–R-14 and N-01–N-05 on 2026-12-24; regression tests in `tests/roadmap-features.test.ts`. R-12 and R-13 are React UI; the Playwright smoke test (N-17) checks the onboarding dialog on first run.)*
 5. Review this roadmap with stakeholders and answer the open questions in §12 by the end of January 2027.
+6. ~~Ship Epic 2.2 and Epic 2.3 (N-06 to N-17).~~ ✅ **FIXED** *(2026-12-24: streaming, conversations, hotkey bubble, clipboard actions, chat encryption and retention, migration runner, full i18n, accessibility, context awareness, battery work, settings gaps and UI/E2E tests. Regression tests in `tests/n06-n16-features.test.ts`, `tests/i18n.test.ts`, `tests/components/` and `tests/e2e/smoke.spec.ts`.)*
+7. ~~Ship L-01, the provider plugin architecture.~~ ✅ **FIXED** *(2026-12-24: `ProviderId` is derived from the manifests in `src/shared/providerRegistry.ts`; the main-process `ProviderRegistry` pairs each manifest with its adapter, per-provider credential schema and response schemas, and validates them at startup. L-02 adapters now need a manifest, an adapter and one plugin entry; `tsc` lists every remaining per-provider table. Regression tests in `tests/provider-registry.test.ts` and `tests/components/ConnectionsTab.test.tsx`.)*
