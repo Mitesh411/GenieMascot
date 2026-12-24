@@ -21,14 +21,30 @@ import {
   TrendingUp,
   Coins,
   CheckCheck,
+  Gauge,
 } from 'lucide-react';
-import type { DashboardSnapshot, DashboardTab, ProviderId } from '@shared/types';
+import type { DashboardSnapshot, DashboardTab, ProviderId, UsageForecast } from '@shared/types';
 import {
   formatLocalResetTime,
   formatNumber,
   ProvenanceBadge,
   StatusPill,
+  formatLocalClockTime,
+  formatUsd,
 } from './SharedBadges';
+import { WhyLink } from './ProvenanceLegend';
+
+/** N-02: one-line burn-rate forecast. Always a local estimate. */
+export function describeForecast(f: UsageForecast | null): string | null {
+  if (!f) return null;
+  const next = f.targets.find((t) => !t.alreadyReached);
+  if (!next) {
+    const top = f.targets[f.targets.length - 1];
+    return top ? `Already past ${top.percent}% for this window.` : null;
+  }
+  if (next.etaIso) return `At today's pace you'll reach ${next.percent}% at ~${formatLocalClockTime(next.etaIso)}.`;
+  return `At today's pace you won't reach ${next.percent}% before the next reset.`;
+}
 
 interface Props {
   snapshot: DashboardSnapshot;
@@ -143,11 +159,11 @@ export const OverviewTab: React.FC<Props> = ({
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-bold">
-              ${snapshot.overall.totalCostThisWeekUsd.toFixed(4)}
+              {formatUsd(snapshot.overall.totalCostThisWeekUsd)}
             </span>
           </div>
           <p className={`mt-1 text-[11px] ${mutedText}`}>
-            Based on recorded API token logs
+            Local estimate from recorded tokens (pricing as of {snapshot.pricing.asOf})
           </p>
         </div>
       </div>
@@ -203,7 +219,13 @@ export const OverviewTab: React.FC<Props> = ({
                   <div className="flex items-center justify-between text-xs">
                     <span className={mutedText}>Daily Usage</span>
                     <span className="font-semibold">
-                      {p.daily.used !== null ? formatNumber(p.daily.used) : 'Usage unavailable'}
+                      {p.daily.used !== null ? (
+                        formatNumber(p.daily.used)
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5">
+                          Usage unavailable <WhyLink provenance="unavailable" />
+                        </span>
+                      )}
                       {p.daily.limit !== null ? ` / ${formatNumber(p.daily.limit)}` : ''}
                     </span>
                   </div>
@@ -231,6 +253,19 @@ export const OverviewTab: React.FC<Props> = ({
                     </span>
                   </div>
                 </div>
+
+                {describeForecast(p.forecast) && (
+                  <div
+                    className="flex items-start gap-1.5 text-[11px] text-amber-300"
+                    title={p.forecast?.note}
+                  >
+                    <Gauge className="w-3.5 h-3.5 shrink-0 mt-px" />
+                    <span>
+                      {describeForecast(p.forecast)}{' '}
+                      <span className={mutedText}>(estimate)</span>
+                    </span>
+                  </div>
+                )}
 
                 {/* Weekly Summary & Reset Info */}
                 <div

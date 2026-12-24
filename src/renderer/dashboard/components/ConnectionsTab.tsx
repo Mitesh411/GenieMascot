@@ -18,6 +18,8 @@ import type {
   UsageUnit,
 } from '@shared/types';
 import { StatusPill } from './SharedBadges';
+import { DEFAULT_MODELS, type ModelCatalog } from '@shared/modelCatalog';
+import { describeModelPricing } from '@shared/pricing';
 
 interface Props {
   configs: Record<ProviderId, ProviderConnectionConfig> | null;
@@ -32,7 +34,6 @@ const PROVIDER_META: Record<
     name: string;
     consoleUrl: string;
     consoleLabel: string;
-    defaultModels: string[];
     authNote: string;
     supportsAdmin: boolean;
     supportsCloudMonitoring?: boolean;
@@ -42,7 +43,6 @@ const PROVIDER_META: Record<
     name: 'Anthropic Claude',
     consoleUrl: 'https://console.anthropic.com/settings/keys',
     consoleLabel: 'Anthropic Console',
-    defaultModels: ['claude-3-5-sonnet-latest', 'claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest'],
     authNote:
       'Uses official Anthropic API headers (x-api-key). Standard API keys return real-time rate-limit headers on requests; add an official Anthropic Admin API Key (sk-ant-admin...) to retrieve verified organization usage reports.',
     supportsAdmin: true,
@@ -51,7 +51,6 @@ const PROVIDER_META: Record<
     name: 'Google Gemini',
     consoleUrl: 'https://aistudio.google.com/apikey',
     consoleLabel: 'Google AI Studio',
-    defaultModels: ['gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'],
     authNote:
       'Uses official Gemini API header (x-goog-api-key). Standard AI Studio keys verify connectivity and record real Quick Chat token usage; optionally supply a Google Cloud OAuth access token + Project ID to query verified Cloud Monitoring request metrics.',
     supportsAdmin: false,
@@ -61,7 +60,6 @@ const PROVIDER_META: Record<
     name: 'OpenAI Codex',
     consoleUrl: 'https://platform.openai.com/api-keys',
     consoleLabel: 'OpenAI Platform',
-    defaultModels: ['gpt-4o-mini', 'gpt-4.1', 'o4-mini', 'codex-mini-latest'],
     authNote:
       'Uses official OpenAI Bearer authentication. Standard API keys capture official rate-limit headers & chat token usage; add an official OpenAI Admin Key (sk-admin-...) to fetch verified Organization Usage API history.',
     supportsAdmin: true,
@@ -87,11 +85,31 @@ export const ConnectionsTab: React.FC<Props> = ({
   const [resetSchedule, setResetSchedule] = useState<ResetScheduleType>('provider_header');
   const [resetHour, setResetHour] = useState(0);
 
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const activeConfig = configs?.[selected];
   const meta = PROVIDER_META[selected];
+
+  // R-11: model picker is filled from each provider's official Models API (cached in the
+  // main process), falling back to a current default list.
+  useEffect(() => {
+    let cancelled = false;
+    void window.genieAPI.getModelCatalog().then((c) => {
+      if (!cancelled) setCatalog(c);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [configs]);
+
+  const providerCatalog = catalog?.[selected] ?? null;
+  const modelOptions = providerCatalog?.models.length ? providerCatalog.models : DEFAULT_MODELS[selected];
+  const effectiveModel = model.trim() || modelOptions[0];
+  const modelNotInLiveList =
+    providerCatalog?.source === 'live' && model.trim() !== '' && !providerCatalog.models.includes(model.trim());
+  const pricingInfo = describeModelPricing(selected, effectiveModel);
 
   // BUG-03: only (re)load the form from the stored config when the user switches provider
   // or after an explicit Save / Disconnect. Background polling hands us a new `configs`
@@ -148,7 +166,7 @@ export const ConnectionsTab: React.FC<Props> = ({
         adminKey: adminKey.trim() || undefined,
         organizationId: orgId.trim() || undefined,
         projectId: projectId.trim() || undefined,
-        model: model.trim() || meta.defaultModels[0],
+        model: effectiveModel,
         customDailyLimit: dailyLimit.trim() ? Number(dailyLimit) : null,
         customWeeklyLimit: weeklyLimit.trim() ? Number(weeklyLimit) : null,
         quotaUnit,
@@ -317,13 +335,33 @@ export const ConnectionsTab: React.FC<Props> = ({
               value={model}
               onChange={(e) => setModel(e.target.value)}
               className={`w-full rounded-xl border px-3 py-2 text-xs ${inputBg}`}
-              placeholder={meta.defaultModels[0]}
+              placeholder={modelOptions[0]}
             />
             <datalist id={`models-${selected}`}>
-              {meta.defaultModels.map((m) => (
+              {modelOptions.map((m) => (
                 <option key={m} value={m} />
               ))}
             </datalist>
+            <div className={`mt-1.5 text-[11px] space-y-0.5 ${mutedText}`}>
+              <div>
+                {providerCatalog?.source === 'live' && providerCatalog.fetchedAt
+                  ? `${providerCatalog.models.length} models from ${meta.name}'s Models API (updated ${new Date(
+                      providerCatalog.fetchedAt
+                    ).toLocaleDateString()})`
+                  : 'Suggested models. Connect and test to load the live list from the provider.'}
+              </div>
+              {modelNotInLiveList && (
+                <div className="text-amber-400">
+                  This model isn't in the list your key can access. Quick Chat may fail with it.
+                </div>
+              )}
+              <div className={pricingInfo.known ? '' : 'text-amber-400'}>
+                Pricing: {pricingInfo.label}
+                {pricingInfo.known
+                  ? ` (estimate, table as of ${pricingInfo.asOf})`
+                  : ' (costs for this model are not estimated)'}
+              </div>
+            </div>
           </div>
         </div>
 

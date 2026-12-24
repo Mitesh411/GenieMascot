@@ -10,36 +10,10 @@ import { GenieCharacter, type MicroExpression } from './GenieCharacter';
 import { MagicParticlesCanvas } from './MagicParticlesCanvas';
 import { QuickActionRing } from './QuickActionRing';
 import { ClickClassifier } from './clickClassifier';
+import { DEFAULT_SETTINGS } from '@shared/defaults';
 import { playGenieSound, type GenieSoundType } from '@renderer/shared/soundEffects';
 
-const DEFAULT_LOCAL_SETTINGS: AppSettings = {
-  genieSize: 'medium',
-  geniePosition: null,
-  genieAppearance: 'celestial_sapphire',
-  animationSpeed: 1.0,
-  animationsPaused: false,
-  soundEffects: true,
-  theme: 'dark',
-  launchAtStartup: false,
-  alwaysOnTop: true,
-  transparency: 1.0,
-  language: 'en',
-  refreshIntervalMinutes: 15,
-  notifications: {
-    enabled: true,
-    dailyThresholds: [50, 75, 90, 100],
-    weeklyThresholds: [75, 90],
-    notifyQuotaRenewal: true,
-    notifyConnectionIssues: true,
-    notifyWeeklyReport: true,
-    showGenieBubble: true,
-    showWindowsToast: true,
-  },
-  mascotMinimized: false,
-  updateChannel: 'stable',
-  autoCheckUpdates: true,
-  lastSeenVersion: null,
-};
+const DEFAULT_LOCAL_SETTINGS: AppSettings = DEFAULT_SETTINGS;
 
 export const MascotApp: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_LOCAL_SETTINGS);

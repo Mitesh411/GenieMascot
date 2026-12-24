@@ -160,7 +160,47 @@ export class NotificationManager {
       }
     }
 
-    // 5. Weekly report ready notification (Mondays or when weekly data exists once per ISO week)
+    // 5. N-03: monthly budget alerts (USD estimate and tokens), once per threshold per month
+    const budgetThresholds = prefs.budgetThresholds ?? [];
+    if (snapshot.monthly && budgetThresholds.length > 0) {
+      for (const id of providerIds) {
+        const m = snapshot.monthly.providers[id];
+        const name = PROVIDER_SHORT_NAME[id];
+        const checks: Array<{ kind: 'usd' | 'tokens'; pct: number | null; label: string }> = [
+          { kind: 'usd', pct: m.usdPercentage, label: 'estimated monthly spend budget' },
+          { kind: 'tokens', pct: m.tokensPercentage, label: 'monthly token budget' },
+        ];
+        for (const check of checks) {
+          if (check.pct === null) continue;
+          const crossed = [...budgetThresholds]
+            .sort((a, b) => b - a)
+            .find((t) => (check.pct ?? 0) >= t);
+          if (crossed === undefined) continue;
+          const emoji = crossed >= 100 ? '🚨' : crossed >= 90 ? '⚠️' : '💰';
+          const capNote =
+            crossed >= 100 && snapshot.monthly.providers[id].capReached &&
+            this.settings.get().budgets[id]?.blockQuickChatWhenExceeded
+              ? ' Quick Chat is paused for this provider until next month or until you raise the budget.'
+              : '';
+          const rec = this.emitOnce(
+            `budget_${id}_${check.kind}_${crossed}_${snapshot.monthly.monthKey}`,
+            {
+              providerId: id,
+              category: 'budget_threshold',
+              threshold: crossed,
+              title: `${name} Budget Alert`,
+              message: `${emoji} ${name} has used ${crossed}% of your ${check.label}.${capNote}`,
+              sentAt: now.toISOString(),
+            },
+            'notify',
+            'notify'
+          );
+          if (rec) emitted.push(rec);
+        }
+      }
+    }
+
+    // 6. Weekly report ready notification (Mondays or when weekly data exists once per ISO week)
     if (
       prefs.notifyWeeklyReport &&
       snapshot.weeklyReport.totalRequests > 0 &&
@@ -176,7 +216,7 @@ export class NotificationManager {
             category: 'weekly_report',
             threshold: null,
             title: 'Weekly AI Usage Report Ready',
-            message: '🎉 Your weekly AI usage report is ready!',
+            message: '🎉 Your weekly AI recap is ready! Open the Dashboard to see your digest.',
             sentAt: now.toISOString(),
           },
           'celebrate',

@@ -14,12 +14,14 @@
     "build:electron:watch": "node scripts/build-electron.mjs --watch",
     "build": "npm run build:icons && npm run build:renderer && npm run build:electron",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "node scripts/run-vitest.mjs run",
+    "test:watch": "node scripts/run-vitest.mjs",
     "package:win": "npm run build && electron-builder --win --x64 --config electron-builder.config.cjs",
     "package:win:signed": "npm run build && node scripts/run-signed-package.mjs",
     "package:dir": "npm run build && electron-builder --win --x64 --dir --config electron-builder.config.cjs",
-    "verify:signature": "node scripts/verify-signature.mjs"
+    "verify:signature": "node scripts/verify-signature.mjs",
+    "docs:metrics": "node scripts/doc-metrics.mjs",
+    "docs:metrics:check": "node scripts/doc-metrics.mjs --check"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

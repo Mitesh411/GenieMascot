@@ -47,6 +47,7 @@ export const notificationPreferencesSchema = z.object({
   enabled: z.boolean(),
   dailyThresholds: z.array(z.number().int().min(1).max(100)).max(10),
   weeklyThresholds: z.array(z.number().int().min(1).max(100)).max(10),
+  budgetThresholds: z.array(z.number().int().min(1).max(100)).max(10),
   notifyQuotaRenewal: z.boolean(),
   notifyConnectionIssues: z.boolean(),
   notifyWeeklyReport: z.boolean(),
@@ -55,6 +56,12 @@ export const notificationPreferencesSchema = z.object({
 });
 
 export const updateChannelSchema = z.enum(['stable', 'beta']);
+
+export const providerBudgetSchema = z.object({
+  monthlyUsd: z.number().positive().max(1_000_000).nullable(),
+  monthlyTokens: z.number().int().positive().max(100_000_000_000).nullable(),
+  blockQuickChatWhenExceeded: z.boolean(),
+});
 
 export const partialAppSettingsSchema = z.object({
   genieSize: z.enum(['small', 'medium', 'large', 'xl']).optional(),
@@ -83,6 +90,18 @@ export const partialAppSettingsSchema = z.object({
   updateChannel: updateChannelSchema.optional(),
   autoCheckUpdates: z.boolean().optional(),
   lastSeenVersion: z.string().trim().max(40).nullable().optional(),
+  onboardingCompleted: z.boolean().optional(),
+  seenProvenanceExplainers: z
+    .array(z.enum(['verified_provider', 'local_estimated', 'unavailable']))
+    .max(3)
+    .optional(),
+  budgets: z
+    .object({
+      claude: providerBudgetSchema.partial().optional(),
+      gemini: providerBudgetSchema.partial().optional(),
+      codex: providerBudgetSchema.partial().optional(),
+    })
+    .optional(),
 });
 
 export const chatPromptSchema = z.object({
@@ -275,6 +294,9 @@ export const geminiModelsListStrictSchema = z.object({
     z.object({
       name: z.string(),
       displayName: z.string().optional(),
+      supportedGenerationMethods: z.array(z.string()).optional(),
     })
   ),
 });
+
+export const digestExportFormatSchema = z.enum(['html', 'pdf']);

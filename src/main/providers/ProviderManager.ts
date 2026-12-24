@@ -17,6 +17,14 @@ import { logger } from '@main/security/Logger';
 import type { AnalyticsEngine } from '@main/analytics/AnalyticsEngine';
 import type { NotificationManager } from '@main/notifications/NotificationManager';
 import type { DecryptedProviderAuth, ProviderAdapter } from './BaseProvider';
+import {
+  DEFAULT_MODELS,
+  type ModelCatalog,
+  type ProviderModelCatalog,
+} from '@shared/modelCatalog';
+
+const MODEL_CATALOG_KEY = 'model_catalog_v1';
+const PROVIDER_IDS: ProviderId[] = ['claude', 'gemini', 'codex'];
 import { ClaudeProvider } from './ClaudeProvider';
 import { GeminiProvider } from './GeminiProvider';
 import { CodexProvider } from './CodexProvider';
@@ -74,6 +82,50 @@ export class ProviderManager {
       projectId: row.projectId,
       model: row.model,
     };
+  }
+
+  // --- R-11: live model catalog (cached in app_settings) ---
+
+  private readStoredCatalog(): Partial<Record<ProviderId, { models: string[]; fetchedAt: string }>> {
+    return (
+      this.db.getSetting<Partial<Record<ProviderId, { models: string[]; fetchedAt: string }>>>(
+        MODEL_CATALOG_KEY
+      ) ?? {}
+    );
+  }
+
+  private storeLiveModels(providerId: ProviderId, modelIds: string[] | undefined): void {
+    if (!modelIds || modelIds.length === 0) return; // keep the last good list on failure
+    const stored = this.readStoredCatalog();
+    const prev = stored[providerId];
+    const unchanged =
+      prev && prev.models.length === modelIds.length && prev.models.every((m, i) => m === modelIds[i]);
+    // Only write when the list changed, plus a daily refresh of fetchedAt, to avoid needless disk flushes.
+    if (unchanged && Date.now() - Date.parse(prev.fetchedAt) < 24 * 60 * 60 * 1000) return;
+    stored[providerId] = { models: modelIds, fetchedAt: new Date().toISOString() };
+    this.db.setSetting(MODEL_CATALOG_KEY, stored);
+  }
+
+  private clearLiveModels(providerId: ProviderId): void {
+    const stored = this.readStoredCatalog();
+    if (!stored[providerId]) return;
+    delete stored[providerId];
+    this.db.setSetting(MODEL_CATALOG_KEY, stored);
+  }
+
+  /** Live list from the provider's Models API when known, otherwise the current default list. */
+  public getModelCatalog(): ModelCatalog {
+    const stored = this.readStoredCatalog();
+    const catalog = {} as ModelCatalog;
+    for (const id of PROVIDER_IDS) {
+      const live = stored[id];
+      const entry: ProviderModelCatalog =
+        live && live.models.length > 0
+          ? { models: live.models, source: 'live', fetchedAt: live.fetchedAt }
+          : { models: DEFAULT_MODELS[id], source: 'default', fetchedAt: null };
+      catalog[id] = entry;
+    }
+    return catalog;
   }
 
   public getAllConfigs(): Record<ProviderId, ProviderConnectionConfig> {
@@ -171,6 +223,7 @@ export class ProviderManager {
       availableModelsCount: null,
     });
     this.db.clearProviderQuotaSnapshots(providerId);
+    this.clearLiveModels(providerId);
     this.lastCacheAt.delete(providerId);
     logger.info('Providers', `Disconnected and purged credentials & cached snapshots for ${providerId}`);
   }
@@ -181,6 +234,7 @@ export class ProviderManager {
     const row = this.db.getProviderRow(providerId);
     const auth = this.getDecryptedAuth(row);
     const res = await this.adapters[providerId].testConnection(auth);
+    if (res.ok) this.storeLiveModels(providerId, res.modelIds);
 
     this.db.upsertProviderRow({
       ...row,
@@ -229,6 +283,7 @@ export class ProviderManager {
     try {
       const auth = this.getDecryptedAuth(row);
       const syncResult = await this.adapters[providerId].syncUsage(auth);
+      this.storeLiveModels(providerId, syncResult.modelIds);
 
       this.db.upsertProviderRow({
         ...row,
@@ -318,6 +373,22 @@ export class ProviderManager {
     return this.evaluateAndAttachNotifications(snapshot);
   }
 
+  /** N-03: explanation when the provider's monthly cap blocks Quick Chat, otherwise null. */
+  public getQuickChatCapMessage(providerId: ProviderId): string | null {
+    const budget = this.analytics.getBudget(providerId);
+    if (!budget.blockQuickChatWhenExceeded) return null;
+    const m = this.analytics.buildDashboardSnapshot().monthly.providers[providerId];
+    if (!m.capReached) return null;
+    const parts: string[] = [];
+    if (m.budgetUsd !== null && m.estimatedCostUsd >= m.budgetUsd) {
+      parts.push(`estimated spend $${m.estimatedCostUsd.toFixed(2)} of $${m.budgetUsd.toFixed(2)}`);
+    }
+    if (m.budgetTokens !== null && m.tokens >= m.budgetTokens) {
+      parts.push(`${m.tokens.toLocaleString()} of ${m.budgetTokens.toLocaleString()} tokens`);
+    }
+    return `Monthly budget reached for ${m.name} (${parts.join(', ')}). Quick Chat is paused until next month; raise the budget or turn off the cap in Settings → Budgets & Caps.`;
+  }
+
   public async sendQuickChat(
     providerId: ProviderId,
     rawPrompt: string
@@ -329,6 +400,11 @@ export class ProviderManager {
     snapshot?: DashboardSnapshot;
   }> {
     const parsed = chatPromptSchema.parse({ providerId, prompt: rawPrompt });
+
+    // N-03: monthly cap. Only this app's Quick Chat can be paused; the provider account is not capped.
+    const capMessage = this.getQuickChatCapMessage(parsed.providerId);
+    if (capMessage) return { success: false, error: capMessage };
+
     const row = this.db.getProviderRow(parsed.providerId);
     const auth = this.getDecryptedAuth(row);
 

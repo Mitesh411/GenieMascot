@@ -16,9 +16,11 @@ import {
   Award,
   PlusCircle,
   Clock,
+  Sparkles,
+  Wallet,
 } from 'lucide-react';
 import type { DashboardSnapshot, ManualUsageEntryInput, ProviderId } from '@shared/types';
-import { formatLocalResetTime, formatNumber, ProvenanceBadge } from './SharedBadges';
+import { formatLocalResetTime, formatNumber, formatUsd, ProvenanceBadge } from './SharedBadges';
 
 interface Props {
   snapshot: DashboardSnapshot;
@@ -26,6 +28,7 @@ interface Props {
   isDark: boolean;
   onLogManual: (entry: ManualUsageEntryInput) => Promise<void>;
   onExport: (format: 'json' | 'csv') => Promise<void>;
+  onOpenDigest: () => void;
 }
 
 export const AnalyticsTab: React.FC<Props> = ({
@@ -34,8 +37,9 @@ export const AnalyticsTab: React.FC<Props> = ({
   isDark,
   onLogManual,
   onExport,
+  onOpenDigest,
 }) => {
-  const [subView, setSubView] = useState<'daily' | 'weekly' | 'history'>(
+  const [subView, setSubView] = useState<'daily' | 'weekly' | 'monthly' | 'history'>(
     mode === 'weekly' ? 'weekly' : mode === 'daily' ? 'daily' : 'weekly'
   );
   const [manualOpen, setManualOpen] = useState(false);
@@ -85,6 +89,7 @@ export const AnalyticsTab: React.FC<Props> = ({
             [
               { id: 'daily', label: 'Daily Usage' },
               { id: 'weekly', label: 'Weekly Report' },
+              { id: 'monthly', label: 'Monthly & Budgets' },
               { id: 'history', label: '14-Day History' },
             ] as const
           ).map((item) => (
@@ -104,6 +109,14 @@ export const AnalyticsTab: React.FC<Props> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenDigest}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-500/20 text-purple-300 border border-purple-400/35 hover:bg-purple-500/30 transition"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Genie Recap
+          </button>
           <button
             type="button"
             onClick={() => setManualOpen((v) => !v)}
@@ -389,7 +402,9 @@ export const AnalyticsTab: React.FC<Props> = ({
                     <th className="py-2">Provider</th>
                     <th className="py-2">Requests</th>
                     <th className="py-2">Tokens</th>
-                    <th className="py-2">Est. Cost</th>
+                    <th className="py-2" title="Local estimate from the built-in pricing table, not your provider bill">
+                      Est. Cost*
+                    </th>
                     <th className="py-2">Share</th>
                     <th className="py-2">Provenance</th>
                   </tr>
@@ -400,7 +415,17 @@ export const AnalyticsTab: React.FC<Props> = ({
                       <td className="py-2.5 font-semibold">{row.name}</td>
                       <td className="py-2.5">{formatNumber(row.requests)}</td>
                       <td className="py-2.5">{formatNumber(row.tokens)}</td>
-                      <td className="py-2.5">${row.costUsd.toFixed(4)}</td>
+                      <td className="py-2.5">
+                        {formatUsd(row.costUsd)}
+                        {snapshot.providers[row.providerId].unpricedTokensThisWeek > 0 && (
+                          <span
+                            className="ml-1 text-[10px] text-amber-400"
+                            title={`${formatNumber(snapshot.providers[row.providerId].unpricedTokensThisWeek)} tokens used models with unknown pricing and are not included`}
+                          >
+                            + unknown
+                          </span>
+                        )}
+                      </td>
                       <td className="py-2.5">{row.sharePercentage}%</td>
                       <td className="py-2.5">
                         <ProvenanceBadge provenance={row.provenance} />
@@ -409,6 +434,127 @@ export const AnalyticsTab: React.FC<Props> = ({
                   ))}
                 </tbody>
               </table>
+            </div>
+            <p className={`text-[11px] mt-2 ${mutedText}`}>
+              * Estimated cost uses AI Genie's pricing table (as of {snapshot.pricing.asOf}). It is a local estimate, not
+              your provider bill. Models with unknown pricing are not counted.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* MONTHLY ROLL-UP & BUDGETS (N-03) */}
+      {subView === 'monthly' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className={`rounded-2xl border p-4 ${cardBg}`}>
+              <div className={`text-xs ${mutedText} flex items-center gap-1.5`}>
+                <Calendar className="w-3.5 h-3.5 text-cyan-400" /> {snapshot.monthly.monthLabel}
+              </div>
+              <div className="text-2xl font-bold mt-1.5">
+                {formatNumber(snapshot.monthly.totalRequests)}{' '}
+                <span className="text-xs font-normal text-slate-400">reqs</span>
+              </div>
+              <div className={`text-[11px] mt-1 ${mutedText}`}>
+                Day {snapshot.monthly.daysElapsed} of {snapshot.monthly.daysInMonth} ·{' '}
+                {formatNumber(snapshot.monthly.totalTokens)} tokens
+              </div>
+            </div>
+            <div className={`rounded-2xl border p-4 ${cardBg}`}>
+              <div className={`text-xs ${mutedText} flex items-center gap-1.5`}>
+                <Wallet className="w-3.5 h-3.5 text-emerald-400" /> Estimated spend this month
+              </div>
+              <div className="text-2xl font-bold mt-1.5">{formatUsd(snapshot.monthly.totalEstimatedCostUsd)}</div>
+              <div className={`text-[11px] mt-1 ${mutedText}`}>
+                {snapshot.monthly.totalUnpricedTokens > 0
+                  ? `Excludes ${formatNumber(snapshot.monthly.totalUnpricedTokens)} tokens with unknown pricing`
+                  : `Pricing table as of ${snapshot.pricing.asOf}`}
+              </div>
+            </div>
+            <div className={`rounded-2xl border p-4 ${cardBg}`}>
+              <div className={`text-xs ${mutedText}`}>Budgets</div>
+              <div className="text-sm font-semibold mt-1.5">
+                {Object.values(snapshot.monthly.providers).filter((p) => p.capReached).length > 0
+                  ? `${Object.values(snapshot.monthly.providers).filter((p) => p.capReached).length} provider(s) over budget`
+                  : 'All within budget'}
+              </div>
+              <div className={`text-[11px] mt-1 ${mutedText}`}>Set budgets and caps in Settings → Budgets &amp; Caps</div>
+            </div>
+          </div>
+
+          <div className={`rounded-2xl border p-4 ${cardBg}`}>
+            <h3 className="text-sm font-semibold mb-3">Provider budgets this month</h3>
+            <div className="space-y-4">
+              {(['claude', 'gemini', 'codex'] as ProviderId[]).map((id) => {
+                const m = snapshot.monthly.providers[id];
+                const bars: Array<{ label: string; pct: number | null; detail: string }> = [
+                  {
+                    label: 'Spend',
+                    pct: m.usdPercentage,
+                    detail:
+                      m.budgetUsd !== null
+                        ? `${formatUsd(m.estimatedCostUsd)} of ${formatUsd(m.budgetUsd)}`
+                        : `${formatUsd(m.estimatedCostUsd)} · no budget set`,
+                  },
+                  {
+                    label: 'Tokens',
+                    pct: m.tokensPercentage,
+                    detail:
+                      m.budgetTokens !== null
+                        ? `${formatNumber(m.tokens)} of ${formatNumber(m.budgetTokens)}`
+                        : `${formatNumber(m.tokens)} · no budget set`,
+                  },
+                ];
+                return (
+                  <div key={id} className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold">{m.name}</span>
+                        {m.capReached && (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                            Budget reached
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <ProvenanceBadge provenance={m.tokensProvenance} note="Source of the token counts" />
+                        <ProvenanceBadge provenance={m.costProvenance} note="Cost is always a local estimate" />
+                      </div>
+                    </div>
+                    {bars.map((b) => (
+                      <div key={b.label} className="text-xs">
+                        <div className={`flex justify-between mb-1 ${mutedText}`}>
+                          <span>{b.label}</span>
+                          <span>
+                            {b.detail}
+                            {b.pct !== null ? ` (${b.pct}%)` : ''}
+                          </span>
+                        </div>
+                        <div className={`h-2 rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`}>
+                          <div
+                            className={`h-full rounded-full ${
+                              b.pct === null
+                                ? 'bg-slate-500/40'
+                                : b.pct >= 100
+                                  ? 'bg-rose-500'
+                                  : b.pct >= 75
+                                    ? 'bg-amber-400'
+                                    : 'bg-emerald-400'
+                            }`}
+                            style={{ width: `${b.pct === null ? 0 : Math.min(100, b.pct)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                    {m.unpricedTokens > 0 && (
+                      <p className="text-[11px] text-amber-400">
+                        {formatNumber(m.unpricedTokens)} tokens used models with unknown pricing and are not in the
+                        spend estimate.
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

@@ -14,6 +14,7 @@ import type {
   UsageUnit,
 } from '@shared/types';
 import { logger } from '@main/security/Logger';
+import { DEFAULT_MODEL, LEGACY_DEFAULT_MODELS } from '@shared/modelCatalog';
 
 export interface StoredProviderRow {
   providerId: ProviderId;
@@ -42,7 +43,7 @@ const DEFAULT_PROVIDERS: Array<Omit<StoredProviderRow, 'encryptedApiKey' | 'encr
     providerId: 'claude',
     authMethod: 'api_key',
     status: 'disconnected',
-    model: 'claude-3-5-sonnet-latest',
+    model: DEFAULT_MODEL.claude,
     customDailyLimit: null,
     customWeeklyLimit: null,
     quotaUnit: 'requests',
@@ -53,7 +54,7 @@ const DEFAULT_PROVIDERS: Array<Omit<StoredProviderRow, 'encryptedApiKey' | 'encr
     providerId: 'gemini',
     authMethod: 'api_key',
     status: 'disconnected',
-    model: 'gemini-2.0-flash',
+    model: DEFAULT_MODEL.gemini,
     customDailyLimit: null,
     customWeeklyLimit: null,
     quotaUnit: 'requests',
@@ -64,7 +65,7 @@ const DEFAULT_PROVIDERS: Array<Omit<StoredProviderRow, 'encryptedApiKey' | 'encr
     providerId: 'codex',
     authMethod: 'api_key',
     status: 'disconnected',
-    model: 'gpt-4o-mini',
+    model: DEFAULT_MODEL.codex,
     customDailyLimit: null,
     customWeeklyLimit: null,
     quotaUnit: 'requests',
@@ -290,6 +291,17 @@ export class DatabaseService {
 
   private seedDefaults(): void {
     const db = this.ensureDb();
+    // R-11: move providers that were never configured off retired hard-coded default models.
+    // Rows with stored keys keep whatever model the user chose.
+    for (const def of DEFAULT_PROVIDERS) {
+      for (const legacy of LEGACY_DEFAULT_MODELS[def.providerId]) {
+        db.run(
+          `UPDATE provider_configs SET model = ?
+           WHERE provider_id = ? AND model = ? AND encrypted_api_key IS NULL AND encrypted_admin_key IS NULL`,
+          [def.model, def.providerId, legacy]
+        );
+      }
+    }
     for (const def of DEFAULT_PROVIDERS) {
       db.run(
         `INSERT OR IGNORE INTO provider_configs

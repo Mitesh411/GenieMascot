@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Sparkles,
   Bell,
@@ -15,12 +15,16 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Wallet,
+  GraduationCap,
 } from 'lucide-react';
 import type {
   AppSettings,
   GenieAnimationState,
   GenieAppearance,
   GenieSize,
+  ProviderBudget,
+  ProviderId,
   SupportedLanguage,
   UpdateChannel,
   UpdateState,
@@ -36,10 +40,106 @@ interface Props {
   onInstallUpdate: () => Promise<void>;
   onChangeUpdateChannel: (channel: UpdateChannel) => Promise<void>;
   onOpenWhatsNew: () => void;
+  onReplayOnboarding: () => void;
   onTestNotification: () => Promise<void>;
   onClearHistory: () => Promise<void>;
   onResetDatabase: () => Promise<void>;
 }
+
+const BUDGET_PROVIDERS: Array<{ id: ProviderId; name: string }> = [
+  { id: 'claude', name: 'Anthropic Claude' },
+  { id: 'gemini', name: 'Google Gemini' },
+  { id: 'codex', name: 'OpenAI Codex' },
+];
+
+/** Parses a budget input: blank means "no budget"; invalid or non-positive values are rejected. */
+export function parseBudgetInput(raw: string, integer: boolean): { ok: true; value: number | null } | { ok: false } {
+  const trimmed = raw.trim().replace(/[$,\s]/g, '');
+  if (trimmed === '') return { ok: true, value: null };
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n <= 0) return { ok: false };
+  return { ok: true, value: integer ? Math.round(n) : Math.round(n * 100) / 100 };
+}
+
+/** N-03: monthly budget editor for one provider. Saves on demand, not on every keystroke. */
+const BudgetRow: React.FC<{
+  providerId: ProviderId;
+  name: string;
+  budget: ProviderBudget;
+  isDark: boolean;
+  inputBg: string;
+  mutedText: string;
+  onSave: (id: ProviderId, budget: ProviderBudget) => Promise<void>;
+}> = ({ providerId, name, budget, isDark, inputBg, mutedText, onSave }) => {
+  const [usd, setUsd] = useState(budget.monthlyUsd !== null ? String(budget.monthlyUsd) : '');
+  const [tokens, setTokens] = useState(budget.monthlyTokens !== null ? String(budget.monthlyTokens) : '');
+  const [block, setBlock] = useState(budget.blockQuickChatWhenExceeded);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    setUsd(budget.monthlyUsd !== null ? String(budget.monthlyUsd) : '');
+    setTokens(budget.monthlyTokens !== null ? String(budget.monthlyTokens) : '');
+    setBlock(budget.blockQuickChatWhenExceeded);
+  }, [budget.monthlyUsd, budget.monthlyTokens, budget.blockQuickChatWhenExceeded]);
+
+  const handleSave = async () => {
+    const u = parseBudgetInput(usd, false);
+    const t = parseBudgetInput(tokens, true);
+    if (!u.ok || !t.ok) {
+      setError('Enter a positive number, or leave blank for no budget.');
+      return;
+    }
+    setError(null);
+    await onSave(providerId, { monthlyUsd: u.value, monthlyTokens: t.value, blockQuickChatWhenExceeded: block });
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
+  };
+
+  return (
+    <div className={`rounded-xl border p-3 space-y-2 ${isDark ? 'border-slate-700/60 bg-slate-950/50' : 'border-slate-200 bg-slate-50'}`}>
+      <div className="text-xs font-semibold">{name}</div>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="text-[11px]">
+          <span className={mutedText}>Monthly USD</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={usd}
+            placeholder="No budget"
+            onChange={(e) => setUsd(e.target.value)}
+            className={`mt-1 w-full rounded-lg border px-2 py-1 text-xs ${inputBg}`}
+          />
+        </label>
+        <label className="text-[11px]">
+          <span className={mutedText}>Monthly tokens</span>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={tokens}
+            placeholder="No budget"
+            onChange={(e) => setTokens(e.target.value)}
+            className={`mt-1 w-full rounded-lg border px-2 py-1 text-xs ${inputBg}`}
+          />
+        </label>
+      </div>
+      <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+        <input type="checkbox" checked={block} onChange={(e) => setBlock(e.target.checked)} className="accent-cyan-400" />
+        <span>Pause Quick Chat for this provider when a budget is reached</span>
+      </label>
+      <div className="flex items-center justify-between">
+        <span className={`text-[11px] ${error ? 'text-rose-400' : 'text-emerald-400'}`}>{error ?? (saved ? 'Saved' : '')}</span>
+        <button
+          type="button"
+          onClick={() => void handleSave()}
+          className="px-3 py-1 rounded-lg text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400"
+        >
+          Save
+        </button>
+      </div>
+    </div>
+  );
+};
 
 const APPEARANCE_CARDS: Array<{
   id: GenieAppearance;
@@ -78,6 +178,7 @@ export const SettingsTab: React.FC<Props> = ({
   onInstallUpdate,
   onChangeUpdateChannel,
   onOpenWhatsNew,
+  onReplayOnboarding,
   onTestNotification,
   onClearHistory,
   onResetDatabase,
@@ -113,6 +214,18 @@ export const SettingsTab: React.FC<Props> = ({
       ? settings.notifications.weeklyThresholds.filter((t) => t !== pct)
       : [...settings.notifications.weeklyThresholds, pct].sort((a, b) => a - b);
     void onUpdate({ notifications: { ...settings.notifications, weeklyThresholds: next } });
+  };
+
+  const toggleBudgetThreshold = (pct: number) => {
+    const exists = settings.notifications.budgetThresholds.includes(pct);
+    const next = exists
+      ? settings.notifications.budgetThresholds.filter((t) => t !== pct)
+      : [...settings.notifications.budgetThresholds, pct].sort((a, b) => a - b);
+    void onUpdate({ notifications: { ...settings.notifications, budgetThresholds: next } });
+  };
+
+  const saveBudget = async (id: ProviderId, budget: ProviderBudget) => {
+    await onUpdate({ budgets: { ...settings.budgets, [id]: budget } });
   };
 
   return (
@@ -419,6 +532,72 @@ export const SettingsTab: React.FC<Props> = ({
             </label>
           ))}
         </div>
+      </div>
+
+      {/* Budgets & Caps (N-03) */}
+      <div className={`rounded-2xl border p-5 space-y-4 ${cardBg}`}>
+        <div className="flex items-center gap-2">
+          <Wallet className="w-4 h-4 text-emerald-400" />
+          <h3 className="text-sm font-semibold">Budgets &amp; Caps</h3>
+        </div>
+        <p className={`text-xs ${mutedText}`}>
+          Monthly budgets per provider. Spend is estimated on this PC from the pricing table, so treat it as a guide,
+          not your bill. The pause only stops Quick Chat in AI Genie; it does not change your provider account.
+        </p>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+          {BUDGET_PROVIDERS.map((p) => (
+            <BudgetRow
+              key={p.id}
+              providerId={p.id}
+              name={p.name}
+              budget={settings.budgets[p.id]}
+              isDark={isDark}
+              inputBg={inputBg}
+              mutedText={mutedText}
+              onSave={saveBudget}
+            />
+          ))}
+        </div>
+        <div>
+          <div className={`text-xs mb-2 ${mutedText}`}>Budget Alert Thresholds</div>
+          <div className="flex flex-wrap gap-2">
+            {[50, 75, 90, 100].map((pct) => {
+              const active = settings.notifications.budgetThresholds.includes(pct);
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => toggleBudgetThreshold(pct)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                    active
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                      : 'border-slate-700 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {pct}%
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Getting started (R-12) */}
+      <div className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${cardBg}`}>
+        <div className="flex items-center gap-2">
+          <GraduationCap className="w-4 h-4 text-cyan-400" />
+          <div>
+            <h3 className="text-sm font-semibold">Getting Started</h3>
+            <p className={`text-xs ${mutedText}`}>Replay the welcome tour: connect a provider, set alerts, learn the gestures.</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onReplayOnboarding}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-500/15 text-cyan-400 border border-cyan-500/35 hover:bg-cyan-500/25 transition"
+        >
+          <Sparkles className="w-3.5 h-3.5" /> Replay onboarding
+        </button>
       </div>
 
       {/* Auto-Updates & Release Channel (R-08) */}

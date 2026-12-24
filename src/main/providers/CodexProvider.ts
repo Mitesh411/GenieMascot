@@ -4,6 +4,8 @@ import {
   openaiUsageCompletionsSchema,
 } from '@shared/schemas';
 import type { QuotaSnapshot, UsageRecord } from '@shared/types';
+import { estimateCostUsd } from '@shared/pricing';
+import { DEFAULT_MODEL, filterChatModels } from '@shared/modelCatalog';
 import {
   buildUnavailableSnapshot,
   chatFailure,
@@ -91,6 +93,7 @@ export class CodexProvider implements ProviderAdapter {
         statusCode: res.status,
         latencyMs,
         modelsCount: res.data.data.length,
+        modelIds: filterChatModels('codex', res.data.data.map((m) => ({ id: m.id }))),
         error: null,
         authExpired: false,
       };
@@ -106,6 +109,7 @@ export class CodexProvider implements ProviderAdapter {
         ok: false,
         latencyMs: conn.latencyMs,
         modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
         authExpired: conn.authExpired,
         isOffline: conn.isOffline,
         serviceUnavailable: conn.serviceUnavailable,
@@ -139,6 +143,7 @@ export class CodexProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: true,
             error: 'OpenAI Admin token expired during usage refresh. Please reauthenticate.',
             verifiedUsageRecords: [],
@@ -151,6 +156,7 @@ export class CodexProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: false,
             serviceUnavailable: true,
             error: `OpenAI usage service unavailable (HTTP ${response.status}).`,
@@ -167,6 +173,7 @@ export class CodexProvider implements ProviderAdapter {
               ok: false,
               latencyMs,
               modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
               authExpired: false,
               error: 'Invalid API response from OpenAI Organization Usage endpoint.',
               verifiedUsageRecords: [],
@@ -182,10 +189,20 @@ export class CodexProvider implements ProviderAdapter {
               let reqs = 0;
               let inputTokens = 0;
               let outputTokens = 0;
+              let costUsd = 0;
               for (const item of bucket.results) {
                 reqs += item.num_model_requests ?? 0;
                 inputTokens += item.input_tokens ?? 0;
                 outputTokens += item.output_tokens ?? 0;
+                // N-01: estimate per model group; unknown models contribute no cost.
+                costUsd +=
+                  estimateCostUsd(
+                    'codex',
+                    item.model,
+                    item.input_tokens ?? 0,
+                    item.output_tokens ?? 0,
+                    new Date(bucket.start_time * 1000)
+                  ).costUsd ?? 0;
               }
               weeklyRequests += reqs;
               latestDayRequests = reqs;
@@ -197,7 +214,7 @@ export class CodexProvider implements ProviderAdapter {
                   inputTokens,
                   outputTokens,
                   totalTokens: inputTokens + outputTokens,
-                  costUsd: 0,
+                  costUsd: Math.round(costUsd * 1_000_000) / 1_000_000,
                   provenance: 'verified_provider',
                   source: 'admin_api',
                   modelName: bucket.results[0]?.model ?? null,
@@ -210,6 +227,7 @@ export class CodexProvider implements ProviderAdapter {
               ok: true,
               latencyMs,
               modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
               authExpired: false,
               error: null,
               verifiedUsageRecords: records,
@@ -240,6 +258,7 @@ export class CodexProvider implements ProviderAdapter {
       ok: true,
       latencyMs: conn.latencyMs,
       modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
       authExpired: false,
       error: null,
       verifiedUsageRecords: [],
@@ -259,7 +278,7 @@ export class CodexProvider implements ProviderAdapter {
       return chatFailure('Connect an OpenAI API key to use Quick AI Chat with Codex.');
     }
 
-    const modelName = auth.model || 'gpt-4o-mini';
+    const modelName = auth.model || DEFAULT_MODEL.codex;
     try {
       const { response } = await fetchWithRetry(`${OPENAI_BASE}/chat/completions`, {
         method: 'POST',
@@ -336,7 +355,9 @@ export class CodexProvider implements ProviderAdapter {
         inputTokens,
         outputTokens,
         totalTokens,
-        estimatedCostUsd: (inputTokens * 0.15 + outputTokens * 0.6) / 1_000_000,
+        estimatedCostUsd:
+          estimateCostUsd('codex', parsed.data.model ?? modelName, inputTokens, outputTokens)
+            .costUsd ?? 0,
         rateLimitSnapshot,
       };
     } catch (err) {

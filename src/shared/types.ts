@@ -1,3 +1,5 @@
+import type { ModelCatalog } from './modelCatalog';
+
 export type ProviderId = 'claude' | 'gemini' | 'codex';
 
 export type DataProvenance =
@@ -164,6 +166,10 @@ export interface ProviderDashboardSummary {
   tokensThisWeek: number;
   requestsThisWeek: number;
   estimatedCostThisWeekUsd: number;
+  /** Tokens this week whose model has no entry in the pricing table (cost not estimated). */
+  unpricedTokensThisWeek: number;
+  /** N-02: burn-rate forecast for the daily window. Always a local estimate. */
+  forecast: UsageForecast | null;
   rateLimitSnapshot: {
     requestsLimit: number | null;
     requestsRemaining: number | null;
@@ -172,6 +178,59 @@ export interface ProviderDashboardSummary {
     tokensRemaining: number | null;
     tokensResetAt: string | null;
   } | null;
+}
+
+export interface UsageForecast {
+  provenance: 'local_estimated';
+  /** Average consumption per hour since the current window started, in the provider's quota unit. */
+  ratePerHour: number;
+  unit: UsageUnit;
+  windowStartIso: string;
+  nextResetIso: string | null;
+  targets: Array<{
+    percent: number;
+    /** Projected time the target is reached at the current pace; null if not before the reset. */
+    etaIso: string | null;
+    alreadyReached: boolean;
+  }>;
+  note: string;
+}
+
+export interface ProviderBudget {
+  monthlyUsd: number | null;
+  monthlyTokens: number | null;
+  /** Cap: refuse Quick Chat requests in this app once a monthly budget is reached. */
+  blockQuickChatWhenExceeded: boolean;
+}
+
+export interface MonthlyProviderRollup {
+  providerId: ProviderId;
+  name: string;
+  requests: number;
+  tokens: number;
+  /** Estimated from the pricing table (local_estimated); excludes unpriced tokens. */
+  estimatedCostUsd: number;
+  unpricedTokens: number;
+  budgetUsd: number | null;
+  budgetTokens: number | null;
+  usdPercentage: number | null;
+  tokensPercentage: number | null;
+  capReached: boolean;
+  tokensProvenance: DataProvenance;
+  costProvenance: DataProvenance;
+}
+
+export interface MonthlyRollup {
+  monthKey: string; // YYYY-MM (local)
+  monthLabel: string;
+  monthStartIso: string;
+  daysElapsed: number;
+  daysInMonth: number;
+  providers: Record<ProviderId, MonthlyProviderRollup>;
+  totalTokens: number;
+  totalRequests: number;
+  totalEstimatedCostUsd: number;
+  totalUnpricedTokens: number;
 }
 
 export interface DailyHistoryPoint {
@@ -237,6 +296,8 @@ export interface DashboardSnapshot {
   };
   dailyHistory: DailyHistoryPoint[];
   weeklyReport: WeeklyAnalyticsReport;
+  monthly: MonthlyRollup;
+  pricing: { version: string; asOf: string };
   recentNotifications: NotificationRecord[];
   encryptionStatus: {
     available: boolean;
@@ -259,7 +320,8 @@ export interface NotificationRecord {
     | 'connection_error'
     | 'auth_expired'
     | 'usage_unavailable'
-    | 'weekly_report';
+    | 'weekly_report'
+    | 'budget_threshold';
   threshold: number | null;
   title: string;
   message: string;
@@ -271,6 +333,7 @@ export interface NotificationPreferences {
   enabled: boolean;
   dailyThresholds: number[]; // e.g., [50, 75, 90, 100]
   weeklyThresholds: number[]; // e.g., [75, 90]
+  budgetThresholds: number[]; // monthly budget alerts, e.g., [75, 90, 100]
   notifyQuotaRenewal: boolean;
   notifyConnectionIssues: boolean;
   notifyWeeklyReport: boolean;
@@ -325,6 +388,12 @@ export interface AppSettings {
   updateChannel: UpdateChannel;
   autoCheckUpdates: boolean;
   lastSeenVersion: string | null;
+  /** R-12: first-run onboarding wizard finished or skipped. */
+  onboardingCompleted: boolean;
+  /** R-13: provenance types whose first-time explainer the user has dismissed. */
+  seenProvenanceExplainers: DataProvenance[];
+  /** N-03: monthly budgets & caps per provider. */
+  budgets: Record<ProviderId, ProviderBudget>;
 }
 
 export interface ChatMessage {
@@ -368,10 +437,12 @@ export interface GenieIPCBridge {
   ) => Promise<{ success: boolean; latencyMs: number | null; message: string }>;
   syncAllProviders: () => Promise<DashboardSnapshot>;
   syncProvider: (providerId: ProviderId) => Promise<DashboardSnapshot>;
+  getModelCatalog: () => Promise<ModelCatalog>;
   // Dashboard & Analytics
   getDashboardSnapshot: () => Promise<DashboardSnapshot>;
   logManualUsage: (input: ManualUsageEntryInput) => Promise<DashboardSnapshot>;
   exportReport: (format: 'json' | 'csv') => Promise<{ success: boolean; filePath?: string }>;
+  exportWeeklyDigest: (format: 'html' | 'pdf') => Promise<{ success: boolean; filePath?: string; error?: string }>;
   clearUsageHistory: () => Promise<{ success: boolean }>;
   resetDatabase: () => Promise<{ success: boolean }>;
   // Notifications

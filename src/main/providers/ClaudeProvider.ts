@@ -4,6 +4,8 @@ import {
   anthropicUsageReportSchema,
 } from '@shared/schemas';
 import type { QuotaSnapshot, UsageRecord } from '@shared/types';
+import { estimateCostUsd } from '@shared/pricing';
+import { DEFAULT_MODEL, filterChatModels } from '@shared/modelCatalog';
 import {
   buildUnavailableSnapshot,
   chatFailure,
@@ -85,6 +87,7 @@ export class ClaudeProvider implements ProviderAdapter {
         statusCode: res.status,
         latencyMs,
         modelsCount: res.data.data.length,
+        modelIds: filterChatModels('claude', res.data.data.map((m) => ({ id: m.id }))),
         error: null,
         authExpired: false,
       };
@@ -100,6 +103,7 @@ export class ClaudeProvider implements ProviderAdapter {
         ok: false,
         latencyMs: conn.latencyMs,
         modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
         authExpired: conn.authExpired,
         isOffline: conn.isOffline,
         serviceUnavailable: conn.serviceUnavailable,
@@ -138,6 +142,7 @@ export class ClaudeProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: true,
             error: 'Anthropic Admin token expired during usage refresh. Please reauthenticate.',
             verifiedUsageRecords: [],
@@ -150,6 +155,7 @@ export class ClaudeProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: false,
             serviceUnavailable: true,
             error: `Anthropic usage service unavailable (HTTP ${response.status}).`,
@@ -166,6 +172,7 @@ export class ClaudeProvider implements ProviderAdapter {
               ok: false,
               latencyMs,
               modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
               authExpired: false,
               error: 'Invalid API response from Anthropic Usage Report endpoint.',
               verifiedUsageRecords: [],
@@ -180,10 +187,17 @@ export class ClaudeProvider implements ProviderAdapter {
             for (const bucket of parsed.data.data) {
               let inputTokens = 0;
               let outputTokens = 0;
+              let costUsd = 0;
               for (const item of bucket.results) {
-                inputTokens +=
+                const itemIn =
                   (item.uncached_input_tokens ?? 0) + (item.cache_read_input_tokens ?? 0);
-                outputTokens += item.output_tokens ?? 0;
+                const itemOut = item.output_tokens ?? 0;
+                inputTokens += itemIn;
+                outputTokens += itemOut;
+                // N-01: estimate per model group; unknown models contribute no cost.
+                costUsd +=
+                  estimateCostUsd('claude', item.model, itemIn, itemOut, new Date(bucket.starting_at))
+                    .costUsd ?? 0;
               }
               const total = inputTokens + outputTokens;
               weeklyTokens += total;
@@ -196,7 +210,7 @@ export class ClaudeProvider implements ProviderAdapter {
                   inputTokens,
                   outputTokens,
                   totalTokens: total,
-                  costUsd: 0,
+                  costUsd: Math.round(costUsd * 1_000_000) / 1_000_000,
                   provenance: 'verified_provider',
                   source: 'admin_api',
                   modelName: bucket.results[0]?.model ?? null,
@@ -209,6 +223,7 @@ export class ClaudeProvider implements ProviderAdapter {
               ok: true,
               latencyMs,
               modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
               authExpired: false,
               error: null,
               verifiedUsageRecords: records,
@@ -241,6 +256,7 @@ export class ClaudeProvider implements ProviderAdapter {
       ok: true,
       latencyMs: conn.latencyMs,
       modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
       authExpired: false,
       error: null,
       verifiedUsageRecords: [],
@@ -269,7 +285,7 @@ export class ClaudeProvider implements ProviderAdapter {
           'content-type': 'application/json',
         },
         body: JSON.stringify({
-          model: auth.model || 'claude-3-5-sonnet-latest',
+          model: auth.model || DEFAULT_MODEL.claude,
           max_tokens: 1024,
           system:
             'You are AI Genie, a friendly, concise, professional desktop AI companion helping the user stay productive.',
@@ -336,7 +352,8 @@ export class ClaudeProvider implements ProviderAdapter {
         inputTokens,
         outputTokens,
         totalTokens,
-        estimatedCostUsd: (inputTokens * 3 + outputTokens * 15) / 1_000_000,
+        estimatedCostUsd:
+          estimateCostUsd('claude', res.data.model ?? auth.model, inputTokens, outputTokens).costUsd ?? 0,
         rateLimitSnapshot,
       };
     } catch (err) {

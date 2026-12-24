@@ -1,6 +1,7 @@
 import React from 'react';
 import type { ConnectionStatus, DataProvenance } from '@shared/types';
 import { CheckCircle2, AlertTriangle, HelpCircle, ShieldCheck, Calculator, Ban, WifiOff } from 'lucide-react';
+import { useProvenanceExplainer, WhyLink } from './ProvenanceLegend';
 
 export function formatNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || Number.isNaN(n)) return '—';
@@ -76,39 +77,68 @@ export const StatusPill: React.FC<{ status: ConnectionStatus; latencyMs?: number
   );
 };
 
+const PROVENANCE_BADGE_STYLES: Record<
+  DataProvenance,
+  { label: string; className: string; Icon: React.ComponentType<{ className?: string }> }
+> = {
+  verified_provider: {
+    label: 'Verified Provider API',
+    className: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    Icon: ShieldCheck,
+  },
+  local_estimated: {
+    label: 'Local Tracked / Estimated',
+    className: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    Icon: Calculator,
+  },
+  unavailable: {
+    label: 'Unavailable from Provider',
+    className: 'bg-slate-500/15 text-slate-400 border-slate-500/30',
+    Icon: Ban,
+  },
+};
+
+/**
+ * Provenance badge. R-13: inside the dashboard it opens the data honesty legend on click,
+ * and every "Unavailable" badge carries a "Why?" link.
+ */
 export const ProvenanceBadge: React.FC<{ provenance: DataProvenance; note?: string }> = ({
   provenance,
   note,
 }) => {
-  if (provenance === 'verified_provider') {
-    return (
-      <span
-        title={note}
-        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-      >
-        <ShieldCheck className="w-3 h-3" />
-        Verified Provider API
-      </span>
-    );
-  }
-  if (provenance === 'local_estimated') {
-    return (
-      <span
-        title={note}
-        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
-      >
-        <Calculator className="w-3 h-3" />
-        Local Tracked / Estimated
-      </span>
-    );
-  }
-  return (
-    <span
-      title={note}
-      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-500/15 text-slate-400 border border-slate-500/30"
+  const explain = useProvenanceExplainer();
+  const { label, className, Icon } = PROVENANCE_BADGE_STYLES[provenance];
+  const classes = `inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${className}`;
+  const badge = explain ? (
+    <button
+      type="button"
+      title={note ? `${note} (click for details)` : 'What does this label mean?'}
+      onClick={() => explain(provenance)}
+      className={`${classes} hover:brightness-125 cursor-help`}
     >
-      <Ban className="w-3 h-3" />
-      Unavailable from Provider
+      <Icon className="w-3 h-3" />
+      {label}
+    </button>
+  ) : (
+    <span title={note} className={classes}>
+      <Icon className="w-3 h-3" />
+      {label}
+    </span>
+  );
+  if (provenance !== 'unavailable') return badge;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {badge}
+      <WhyLink provenance="unavailable" />
     </span>
   );
 };
+
+export function formatUsd(n: number | null | undefined): string {
+  if (n === null || n === undefined || Number.isNaN(n)) return '—';
+  return `$${n.toFixed(n !== 0 && Math.abs(n) < 1 ? 4 : 2)}`;
+}
+
+export function formatLocalClockTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}

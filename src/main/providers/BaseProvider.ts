@@ -27,6 +27,8 @@ export interface ProviderTestResult {
   isOffline?: boolean;
   serviceUnavailable?: boolean;
   rateLimited?: boolean;
+  /** R-11: chat-capable model IDs returned by the official Models API (when it succeeded). */
+  modelIds?: string[];
 }
 
 export interface ProviderSyncResult {
@@ -38,6 +40,7 @@ export interface ProviderSyncResult {
   serviceUnavailable?: boolean;
   rateLimited?: boolean;
   error: string | null;
+  modelIds?: string[];
   verifiedUsageRecords: Array<Omit<UsageRecord, 'id'>>;
   quotaSnapshot: Omit<QuotaSnapshot, 'id'> | null;
 }

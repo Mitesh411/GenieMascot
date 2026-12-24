@@ -36,12 +36,14 @@ const api: GenieIPCBridge = {
     ipcRenderer.invoke('providers:test', providerId),
   syncAllProviders: () => ipcRenderer.invoke('providers:sync-all'),
   syncProvider: (providerId: ProviderId) => ipcRenderer.invoke('providers:sync-one', providerId),
+  getModelCatalog: () => ipcRenderer.invoke('providers:get-model-catalog'),
 
   // Dashboard & Analytics
   getDashboardSnapshot: () => ipcRenderer.invoke('analytics:snapshot'),
   logManualUsage: (input: ManualUsageEntryInput) =>
     ipcRenderer.invoke('analytics:log-manual', input),
   exportReport: (format: 'json' | 'csv') => ipcRenderer.invoke('analytics:export', format),
+  exportWeeklyDigest: (format: 'html' | 'pdf') => ipcRenderer.invoke('analytics:export-digest', format),
   clearUsageHistory: () => ipcRenderer.invoke('analytics:clear'),
   resetDatabase: () => ipcRenderer.invoke('database:reset'),
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   LayoutDashboard,
@@ -22,6 +22,7 @@ import {
 import type {
   AppSettings,
   DashboardSnapshot,
+  DataProvenance,
   DashboardTab,
   ManualUsageEntryInput,
   ProviderConnectionConfig,
@@ -36,6 +37,14 @@ import { ConnectionsTab } from './components/ConnectionsTab';
 import { QuickChatTab } from './components/QuickChatTab';
 import { SettingsTab } from './components/SettingsTab';
 import { WhatsNewModal } from './components/WhatsNewModal';
+import {
+  collectVisibleProvenances,
+  FirstTimeProvenanceCallout,
+  ProvenanceExplainContext,
+  ProvenanceLegendModal,
+} from './components/ProvenanceLegend';
+import { DigestModal } from './components/DigestModal';
+import { OnboardingWizard } from './components/OnboardingWizard';
 
 export const DashboardApp: React.FC = () => {
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
@@ -45,6 +54,11 @@ export const DashboardApp: React.FC = () => {
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
   const [showWhatsNewManual, setShowWhatsNewManual] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [legendFocus, setLegendFocus] = useState<DataProvenance | null | undefined>(undefined);
+  const [showDigest, setShowDigest] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [dismissedDigestIds, setDismissedDigestIds] = useState<number[]>([]);
+  const onboardingDecidedRef = useRef(false);
   const [, setClockTick] = useState(0);
 
   // Recalculate countdowns & detect local system clock changes automatically
@@ -63,6 +77,12 @@ export const DashboardApp: React.FC = () => {
       window.genieAPI.getUpdateState(),
     ]);
     setSettings(s);
+    // R-12: decide once, at first load, so the wizard doesn't vanish mid-flow when a
+    // provider gets saved and settings refresh.
+    if (!onboardingDecidedRef.current) {
+      onboardingDecidedRef.current = true;
+      setShowOnboarding(!s.onboardingCompleted);
+    }
     setSnapshot(snap);
     setConfigs(cfgs);
     setUpdateState(upd);
@@ -127,6 +147,34 @@ export const DashboardApp: React.FC = () => {
     setSettings(updated);
   };
 
+  const explainProvenance = useCallback((p?: DataProvenance) => setLegendFocus(p ?? null), []);
+
+  // R-13: provenance types on screen that the user hasn't had explained yet
+  const unseenProvenances = useMemo(() => {
+    if (!snapshot || !settings) return [];
+    const seen = new Set(settings.seenProvenanceExplainers);
+    return collectVisibleProvenances(snapshot).filter((p) => !seen.has(p));
+  }, [snapshot, settings]);
+
+  // N-05: a weekly recap notification the user hasn't opened yet
+  const pendingDigestNotice = useMemo(
+    () =>
+      snapshot?.recentNotifications.find(
+        (n) => n.category === 'weekly_report' && !n.acknowledged && !dismissedDigestIds.includes(n.id)
+      ) ?? null,
+    [snapshot, dismissedDigestIds]
+  );
+
+  const openDigest = useCallback(() => {
+    setShowDigest(true);
+    void window.genieAPI.triggerMascotAnimation({
+      animation: 'celebrate',
+      bubbleText: 'Ta-da! Here is your weekly recap.',
+      bubbleDurationMs: 4000,
+      sound: 'celebrate',
+    });
+  }, []);
+
   const handleLogManual = async (entry: ManualUsageEntryInput) => {
     const updated = await window.genieAPI.logManualUsage(entry);
     setSnapshot(updated);
@@ -152,6 +200,7 @@ export const DashboardApp: React.FC = () => {
           : 'text-slate-400 bg-slate-500/15 border-slate-500/30';
 
   return (
+    <ProvenanceExplainContext.Provider value={explainProvenance}>
     <div
       className={`h-screen w-screen flex flex-col overflow-hidden ${
         isDark
@@ -354,6 +403,37 @@ export const DashboardApp: React.FC = () => {
               </div>
             </div>
           )}
+          {pendingDigestNotice && (
+            <div className="rounded-2xl border border-purple-500/40 bg-purple-950/35 px-4 py-2.5 text-xs text-purple-100 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>Your weekly recap is ready.</strong> The Genie has a summary of last week's AI usage.
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    openDigest();
+                    setDismissedDigestIds((ids) => [...ids, pendingDigestNotice.id]);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-purple-500 text-white font-semibold hover:bg-purple-400 transition"
+                >
+                  <Sparkles className="w-3.5 h-3.5" /> Show recap
+                </button>
+              </div>
+            </div>
+          )}
+          {snapshot && settings && !showOnboarding && unseenProvenances.length > 0 && (
+            <FirstTimeProvenanceCallout
+              unseen={unseenProvenances}
+              isDark={isDark}
+              onOpenLegend={() => setLegendFocus(unseenProvenances[0])}
+              onDismiss={(seen) =>
+                void handleUpdateSettings({
+                  seenProvenanceExplainers: Array.from(new Set([...settings.seenProvenanceExplainers, ...seen])),
+                })
+              }
+            />
+          )}
           {!snapshot || !settings ? (
             <div className="h-full flex items-center justify-center text-sm text-slate-400">
               Summoning Genie Dashboard...
@@ -385,6 +465,7 @@ export const DashboardApp: React.FC = () => {
                     mode={activeTab}
                     isDark={isDark}
                     onLogManual={handleLogManual}
+                    onOpenDigest={openDigest}
                     onExport={async (fmt) => {
                       await window.genieAPI.exportReport(fmt);
                     }}
@@ -423,6 +504,7 @@ export const DashboardApp: React.FC = () => {
                       setUpdateState(upd);
                     }}
                     onOpenWhatsNew={() => setShowWhatsNewManual(true)}
+                    onReplayOnboarding={() => setShowOnboarding(true)}
                     onTestNotification={() => window.genieAPI.sendTestNotification()}
                     onClearHistory={async () => {
                       await window.genieAPI.clearUsageHistory();
@@ -458,6 +540,32 @@ export const DashboardApp: React.FC = () => {
           />
         )}
       </AnimatePresence>
+
+      <AnimatePresence>
+        {legendFocus !== undefined && (
+          <ProvenanceLegendModal focus={legendFocus} isDark={isDark} onClose={() => setLegendFocus(undefined)} />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showDigest && snapshot && (
+          <DigestModal snapshot={snapshot} isDark={isDark} onClose={() => setShowDigest(false)} />
+        )}
+      </AnimatePresence>
+
+      {showOnboarding && settings && snapshot && (
+        <OnboardingWizard
+          settings={settings}
+          isDark={isDark}
+          vaultAvailable={snapshot.encryptionStatus.available}
+          onUpdateSettings={async (partial) => {
+            await handleUpdateSettings(partial);
+          }}
+          onProviderSaved={loadAll}
+          onDone={() => setShowOnboarding(false)}
+        />
+      )}
     </div>
+    </ProvenanceExplainContext.Provider>
   );
 };

@@ -3,6 +3,8 @@ import {
   geminiModelsListStrictSchema,
 } from '@shared/schemas';
 import type { UsageRecord } from '@shared/types';
+import { estimateCostUsd } from '@shared/pricing';
+import { DEFAULT_MODEL, filterChatModels } from '@shared/modelCatalog';
 import {
   buildUnavailableSnapshot,
   chatFailure,
@@ -70,6 +72,13 @@ export class GeminiProvider implements ProviderAdapter {
         statusCode: res.status,
         latencyMs,
         modelsCount: res.data.models.length,
+        modelIds: filterChatModels(
+          'gemini',
+          res.data.models.map((m) => ({
+            id: m.name,
+            supportedGenerationMethods: m.supportedGenerationMethods,
+          }))
+        ),
         error: null,
         authExpired: false,
       };
@@ -85,6 +94,7 @@ export class GeminiProvider implements ProviderAdapter {
         ok: false,
         latencyMs: conn.latencyMs,
         modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
         authExpired: conn.authExpired,
         isOffline: conn.isOffline,
         serviceUnavailable: conn.serviceUnavailable,
@@ -125,6 +135,7 @@ export class GeminiProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: true,
             error: 'Google OAuth token expired during usage refresh. Please reauthenticate.',
             verifiedUsageRecords: [],
@@ -137,6 +148,7 @@ export class GeminiProvider implements ProviderAdapter {
             ok: false,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: false,
             serviceUnavailable: true,
             error: `Google Cloud Monitoring service unavailable (HTTP ${response.status}).`,
@@ -180,6 +192,7 @@ export class GeminiProvider implements ProviderAdapter {
             ok: true,
             latencyMs,
             modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
             authExpired: false,
             error: null,
             verifiedUsageRecords: records,
@@ -209,6 +222,7 @@ export class GeminiProvider implements ProviderAdapter {
       ok: true,
       latencyMs: conn.latencyMs,
       modelsCount: conn.modelsCount,
+        modelIds: conn.modelIds,
       authExpired: false,
       error: null,
       verifiedUsageRecords: [],
@@ -228,7 +242,7 @@ export class GeminiProvider implements ProviderAdapter {
       return chatFailure('Connect a Google Gemini API key to use Quick AI Chat.');
     }
 
-    const modelName = auth.model || 'gemini-2.0-flash';
+    const modelName = auth.model || DEFAULT_MODEL.gemini;
     try {
       const { response } = await fetchWithRetry(
         `${GEMINI_BASE}/models/${encodeURIComponent(modelName)}:generateContent`,
@@ -288,7 +302,8 @@ export class GeminiProvider implements ProviderAdapter {
         inputTokens,
         outputTokens,
         totalTokens,
-        estimatedCostUsd: (inputTokens * 0.1 + outputTokens * 0.4) / 1_000_000,
+        estimatedCostUsd:
+          estimateCostUsd('gemini', modelName, inputTokens, outputTokens).costUsd ?? 0,
       };
     } catch (err) {
       return chatFailureFromError(err, 'Google Gemini chat request failed.', 'Google Gemini');

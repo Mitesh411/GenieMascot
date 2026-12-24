@@ -21,7 +21,7 @@ Most of the v1.0 feature set is built and tested. It is not ready for public rel
 | ~~`BUG-03` Background polling wipes what the user is typing on the Connections form~~ ✅ **FIXED** | ~~`ConnectionsTab.tsx` effect on `activeConfig`~~ (form reloads only on provider switch, Save or Disconnect) |
 | ~~`SEC-06` Executables are unsigned, so SmartScreen warns on install~~ ✅ **FIXED** | ~~`package.json` → `signAndEditExecutable: false`~~ (`signAndEditExecutable: true`, Azure Trusted Signing & EV/PFX pipeline in `.github/workflows/release-win-signed.yml`) |
 
-The review also turned up a gap the audit did not list: **the default model lists are out of date.** `ConnectionsTab.tsx:44` offers `claude-3-5-sonnet-latest`, `claude-3-7-sonnet-latest` and `claude-3-5-haiku-latest`, and Gemini defaults start at `gemini-2.0-flash`. New users will choose retired or old models on first run, and their first chat can fail.
+~~The review also turned up a gap the audit did not list: **the default model lists are out of date.** `ConnectionsTab.tsx:44` offers `claude-3-5-sonnet-latest`, `claude-3-7-sonnet-latest` and `claude-3-5-haiku-latest`, and Gemini defaults start at `gemini-2.0-flash`. New users will choose retired or old models on first run, and their first chat can fail.~~ ✅ **FIXED** (R-11, 2026-12-24: the model picker is filled from each provider's Models API, with current defaults in `src/shared/modelCatalog.ts`; never-configured installs are moved off the retired defaults.)
 
 **Strategy in one line:** earn trust with a GA you can ship (Q1 2027), make the Genie something people use every day (Q2), then grow from a usage monitor into the hub for your AI accounts (H2).
 
@@ -53,11 +53,11 @@ These principles come from the invariants in `Agents.md` §3. Every roadmap item
 |---|---|---|
 | Trust & security | ~~`SEC-03`, `SEC-04`, `SEC-05` open~~ (~~`SEC-03`~~ ✅, ~~`SEC-04`~~ ✅, ~~`SEC-05`~~ ✅, ~~`SEC-06`~~ ✅ Fixed) | ~~Weak protection for keys on some machines~~ |
 | Core correctness | ~~`BUG-02`, `BUG-03`, `BUG-04` open~~ (~~`BUG-02`~~ ✅, ~~`BUG-03`~~ ✅, ~~`BUG-04`~~ ✅ Fixed) | ~~Chat loses recent turns; forms reset mid-typing~~ |
-| Freshness | Hardcoded, outdated model lists; cost always `0` (`estimatedCostUsd: 0` in providers) | First chat may fail; no idea of spend |
+| Freshness | ~~Hardcoded, outdated model lists; cost always `0` (`estimatedCostUsd: 0` in providers)~~ ✅ Fixed (R-11 live model catalog, N-01 pricing table) | ~~First chat may fail; no idea of spend~~ |
 | Reach | Only 25% of the UI is localized (`BUG-05`); no accessibility work | Non-English users and users with assistive needs are poorly served |
 | Delivery | No CI (`.github/` is missing), no auto-update, no lint, no coverage, no UI/E2E tests | Slow, risky releases; users stay on old builds |
 | Engagement | One chat thread per provider, no streaming, no global hotkey | Low reason to use the Genie daily beyond checking usage |
-| Docs hygiene | README/Agents.md report 38 tests in 5 suites; the audit reports 31 | Confuses contributors; numbers should come from CI |
+| Docs hygiene | ~~README/Agents.md report 38 tests in 5 suites; the audit reports 31~~ ✅ Fixed (R-14: counts generated from the Vitest run by `npm run docs:metrics`, checked in CI) | ~~Confuses contributors; numbers should come from CI~~ |
 
 ---
 
@@ -98,10 +98,10 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 ### Epic 1.3 — First-run quality
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| R-11 | **Live model catalog:** fill the model picker from each provider's official Models API (already called for the model count), cache the result, and fall back to a current default list | First chat works; no code change needed when models are retired | M |
-| R-12 | **First-run onboarding wizard:** meet the Genie, connect one provider, test the connection, pick thresholds, learn the gestures | Shorter time to first value (target < 3 min) | M |
-| R-13 | **Data honesty legend:** a short explainer the first time the user sees each provenance badge, linked from every "Unavailable" state | Explains why some numbers are missing, the most likely support question | S |
-| R-14 | Generate doc metrics (test counts, suites) from CI output and fix the 38 vs 31 mismatch | Docs contributors can trust | S |
+| ~~R-11~~ ✅ **FIXED** | ~~**Live model catalog:** fill the model picker from each provider's official Models API (already called for the model count), cache the result, and fall back to a current default list~~ | ~~First chat works; no code change needed when models are retired~~ | ~~M~~ |
+| ~~R-12~~ ✅ **FIXED** | ~~**First-run onboarding wizard:** meet the Genie, connect one provider, test the connection, pick thresholds, learn the gestures~~ | ~~Shorter time to first value (target < 3 min)~~ | ~~M~~ |
+| ~~R-13~~ ✅ **FIXED** | ~~**Data honesty legend:** a short explainer the first time the user sees each provenance badge, linked from every "Unavailable" state~~ | ~~Explains why some numbers are missing, the most likely support question~~ | ~~S~~ |
+| ~~R-14~~ ✅ **FIXED** | ~~Generate doc metrics (test counts, suites) from CI output and fix the 38 vs 31 mismatch~~ | ~~Docs contributors can trust~~ | ~~S~~ |
 
 **Phase 1 success metrics:** 0 open P0/P1 · signed installer with 0 SmartScreen blocks · CI pass rate ≥ 95% · line coverage ≥ 70% in `src/main` · ≥ 80% of new users connect a provider in the first session.
 
@@ -114,11 +114,11 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 ### Epic 2.1 — Spend & forecasting intelligence
 | ID | Item | Value | Effort |
 |---|---|---|---|
-| N-01 | **Versioned model pricing table** in `src/shared/pricing.ts`, keyed by model prefix, showing "Unknown pricing" for models not in the table (`QUAL-04`). Fills in the `estimatedCostUsd` fields that are currently always `0` | Users see spend, the most requested metric for paid APIs | M |
-| N-02 | **Burn-rate forecast:** "At today's pace you'll reach 90% at ~3:40 PM." Always labeled `local_estimated` | Users can act before they run out | M |
-| N-03 | **Budgets & caps per provider** in USD as well as tokens, with threshold alerts and a monthly roll-up | Cost control for individuals and freelancers | M |
-| N-04 | **Rolling-24h reset that reflects real usage** (oldest record + 24h) instead of the placeholder "in 60m" (`BUG-10`) | Correct countdowns | S |
-| N-05 | **Weekly digest:** the Genie presents an animated recap (top provider, trend, best and worst day) that can be exported as HTML or PDF | A weekly habit and an easy thing to share | M |
+| ~~N-01~~ ✅ **FIXED** | ~~**Versioned model pricing table** in `src/shared/pricing.ts`, keyed by model prefix, showing "Unknown pricing" for models not in the table (`QUAL-04`). Fills in the `estimatedCostUsd` fields that are currently always `0`~~ | ~~Users see spend, the most requested metric for paid APIs~~ | ~~M~~ |
+| ~~N-02~~ ✅ **FIXED** | ~~**Burn-rate forecast:** "At today's pace you'll reach 90% at ~3:40 PM." Always labeled `local_estimated`~~ | ~~Users can act before they run out~~ | ~~M~~ |
+| ~~N-03~~ ✅ **FIXED** | ~~**Budgets & caps per provider** in USD as well as tokens, with threshold alerts and a monthly roll-up~~ | ~~Cost control for individuals and freelancers~~ | ~~M~~ |
+| ~~N-04~~ ✅ **FIXED** | ~~**Rolling-24h reset that reflects real usage** (oldest record + 24h) instead of the placeholder "in 60m" (`BUG-10`)~~ | ~~Correct countdowns~~ | ~~S~~ |
+| ~~N-05~~ ✅ **FIXED** | ~~**Weekly digest:** the Genie presents an animated recap (top provider, trend, best and worst day) that can be exported as HTML or PDF~~ | ~~A weekly habit and an easy thing to share~~ | ~~M~~ |
 
 ### Epic 2.2 — A better Quick Chat
 | ID | Item | Value | Effort |
@@ -184,9 +184,9 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 |---|---|---|---|---|---|---|
 | 1 | ~~R-01…R-05~~ ✅ Blockers | All users | Critical | High | S–M | GA cannot ship without them |
 | 2 | ~~R-07~~ ✅ + ~~R-08~~ ✅ Signing + auto-update | All users | High | High | M | Installs stop failing; fixes actually reach users |
-| 3 | R-11 Live model catalog | All new users | High | High | M | Outdated defaults break first impressions today |
+| 3 | ~~R-11~~ ✅ Live model catalog | All new users | High | High | M | Outdated defaults break first impressions today |
 | 4 | R-06 CI | Team | High | High | M | Makes everything after it cheaper |
-| 5 | N-01/N-02 Spend + forecast | Paid-API users | High | Medium | M | The most valuable metric we don't show yet |
+| 5 | ~~N-01~~ ✅ / ~~N-02~~ ✅ Spend + forecast | Paid-API users | High | Medium | M | The most valuable metric we don't show yet |
 | 6 | N-06/N-08 Streaming + hotkey | Chat users | Medium-High | Medium | S–M | Biggest boost to daily use |
 | 7 | L-01 Provider plugins | Future growth | High | Medium | L | Needed before L-02 and L-03 |
 
@@ -245,5 +245,5 @@ Supporting metrics: activation (provider connected in the first session), sync s
 1. ~~Triage R-01 to R-05 into the current sprint; each fix gets a regression test (follow the `tests/audit-fixes.test.ts` pattern).~~ ✅ **FIXED** *(All five fixed; regression tests in `tests/release-blockers.test.ts`. R-03 is a React state fix with no automated UI test yet; see N-17.)*
 2. ~~Start the code-signing certificate procurement (R-07).~~ ✅ **FIXED** *(Signing pipeline, `signAndEditExecutable: true`, and verification ready; supply org Azure Trusted Signing or EV secrets in GitHub Actions to sign releases.)*
 3. Set up the CI skeleton (R-06) so the remaining Phase 1 work merges through it.
-4. Prototype R-11 (live model catalog) and remove the outdated defaults from `ConnectionsTab.tsx`.
+4. ~~Prototype R-11 (live model catalog) and remove the outdated defaults from `ConnectionsTab.tsx`.~~ ✅ **FIXED** *(Shipped together with R-12–R-14 and N-01–N-05 on 2026-12-24; regression tests in `tests/roadmap-features.test.ts`. R-12 and R-13 are React UI with no automated UI test yet; see N-17.)*
 5. Review this roadmap with stakeholders and answer the open questions in §12 by the end of January 2027.

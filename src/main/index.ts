@@ -1,5 +1,6 @@
 import {
   app,
+  BrowserWindow,
   dialog,
   ipcMain,
   Notification,
@@ -23,6 +24,7 @@ import type {
 } from '@shared/types';
 import {
   chatPromptSchema,
+  digestExportFormatSchema,
   exportFormatSchema,
   externalUrlSchema,
   ignoreMouseSchema,
@@ -52,6 +54,8 @@ import { WindowManager } from '@main/windows/WindowManager';
 import { MenuAndTrayManager } from '@main/windows/MenuAndTray';
 import { PollingController } from '@main/scheduler/PollingController';
 import { AutoUpdateManager } from '@main/updater/AutoUpdateManager';
+import { renderDigestHtml } from '@main/analytics/DigestExporter';
+import { buildWeeklyDigest } from '@shared/digest';
 
 // Windows AppUserModelId for proper Windows 10/11 Toast Notifications
 if (process.platform === 'win32') {
@@ -306,8 +310,39 @@ function registerIpcHandlers(): void {
     return snapshot;
   });
 
+  // R-11: live model catalog (official Models API list, or current defaults before connecting)
+  secureHandle('providers:get-model-catalog', () => providerManager.getModelCatalog());
+
   // Analytics & Dashboard
   secureHandle('analytics:snapshot', () => analyticsEngine.buildDashboardSnapshot());
+
+  // N-05: weekly digest export (self-contained HTML, or PDF rendered in an isolated hidden window)
+  secureHandle('analytics:export-digest', async (_e, rawFormat: unknown) => {
+    const format = digestExportFormatSchema.parse(rawFormat);
+    const digest = buildWeeklyDigest(analyticsEngine.buildDashboardSnapshot());
+    const html = renderDigestHtml(digest);
+    const res = await dialog.showSaveDialog({
+      title: 'Export AI Genie Weekly Digest',
+      defaultPath: `ai-genie-weekly-digest-${new Date().toISOString().slice(0, 10)}.${format}`,
+      filters: [
+        format === 'pdf'
+          ? { name: 'PDF Document', extensions: ['pdf'] }
+          : { name: 'HTML Page', extensions: ['html'] },
+      ],
+    });
+    if (res.canceled || !res.filePath) return { success: false };
+    try {
+      if (format === 'html') {
+        fs.writeFileSync(res.filePath, html, 'utf8');
+      } else {
+        fs.writeFileSync(res.filePath, await renderHtmlToPdf(html));
+      }
+      return { success: true, filePath: res.filePath };
+    } catch (err) {
+      logger.error('Digest', 'Weekly digest export failed', err);
+      return { success: false, error: 'Could not export the weekly digest.' };
+    }
+  });
   secureHandle('analytics:log-manual', (_e, rawInput: unknown) => {
     const input = manualUsageEntrySchema.parse(rawInput) as ManualUsageEntryInput;
     const snapshot = providerManager.logManualUsage(input);
@@ -502,6 +537,31 @@ function registerIpcHandlers(): void {
   });
 }
 
+/**
+ * Renders trusted, script-free HTML to PDF in a hidden, sandboxed window with JavaScript
+ * disabled and an in-memory session, so the export page can never reach app IPC or storage.
+ */
+async function renderHtmlToPdf(html: string): Promise<Buffer> {
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      javascript: false,
+      partition: 'digest-export',
+    },
+  });
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  try {
+    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    return await win.webContents.printToPDF({ printBackground: true, pageSize: 'A4' });
+  } finally {
+    win.destroy();
+  }
+}
+
 async function bootstrap(): Promise<void> {
   const userDataDir = app.getPath('userData');
   logger.init(path.join(userDataDir, 'logs'));
@@ -532,7 +592,7 @@ async function bootstrap(): Promise<void> {
 
   vault = new CredentialVault();
   settingsManager = new SettingsManager(db);
-  analyticsEngine = new AnalyticsEngine(db, vault);
+  analyticsEngine = new AnalyticsEngine(db, vault, () => settingsManager.get().budgets);
   windowManager = new WindowManager(settingsManager);
 
   const iconPath = app.isPackaged
@@ -603,8 +663,22 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  // R-12: existing installs that already connected a provider skip the first-run wizard.
+  if (!settingsManager.get().onboardingCompleted) {
+    const rows = db.getAllProviderRows();
+    const alreadyConfigured = Object.values(rows).some(
+      (r) => Boolean(r.encryptedApiKey) || Boolean(r.encryptedAdminKey)
+    );
+    if (alreadyConfigured) settingsManager.update({ onboardingCompleted: true });
+  }
+
   windowManager.createMascotWindow();
   menuAndTray.createTray();
+
+  // R-12: first run — open the Dashboard so the onboarding wizard greets the user.
+  if (!settingsManager.get().onboardingCompleted) {
+    setTimeout(() => windowManager.createOrShowDashboard('overview'), 1500);
+  }
   restartPollingScheduler();
   autoUpdateManager.startPeriodicChecks();
 
