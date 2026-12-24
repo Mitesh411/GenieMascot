@@ -217,3 +217,64 @@ export const openaiUsageCompletionsSchema = z.object({
     })
   ),
 });
+
+// SEC-04: IPC payload schemas for every renderer → main channel
+export const dashboardTabSchema = z.enum([
+  'overview',
+  'analytics',
+  'weekly',
+  'daily',
+  'connections',
+  'chat',
+  'settings',
+]);
+
+export const optionalDashboardTabSchema = dashboardTabSchema.optional();
+
+export const exportFormatSchema = z.enum(['json', 'csv']);
+
+export const genieAnimationStateSchema = z.enum([
+  'welcome',
+  'idle',
+  'breathing',
+  'sleeping',
+  'waking',
+  'wave',
+  'heart',
+  'laugh',
+  'thinking',
+  'celebrate',
+  'magic_wand',
+  'notify',
+  'goodbye',
+]);
+
+export const mascotEventPayloadSchema = z
+  .object({
+    animation: genieAnimationStateSchema.optional(),
+    bubbleText: z.string().max(500).optional(),
+    bubbleDurationMs: z.number().int().min(0).max(60_000).optional(),
+    sound: z
+      .enum(['chime', 'heart', 'notify', 'celebrate', 'sleep', 'wake', 'goodbye'])
+      .optional(),
+  })
+  .strict();
+
+export const externalUrlSchema = z.string().trim().min(1).max(2048);
+
+export const ignoreMouseSchema = z.boolean();
+
+export const mascotMoveDeltaSchema = z.object({
+  deltaX: z.number().finite().min(-10_000).max(10_000),
+  deltaY: z.number().finite().min(-10_000).max(10_000),
+});
+
+/** testConnection requires an explicit `models` array (no default) to detect schema drift. */
+export const geminiModelsListStrictSchema = z.object({
+  models: z.array(
+    z.object({
+      name: z.string(),
+      displayName: z.string().optional(),
+    })
+  ),
+});

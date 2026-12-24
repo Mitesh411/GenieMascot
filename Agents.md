@@ -11,7 +11,7 @@ This document is the authoritative context guide for AI coding agents and human 
 - **Main/Preload Bundler:** `esbuild` via `scripts/build-electron.mjs` (CommonJS output in `dist-electron/`)
 - **Database:** SQLite3 compiled to WebAssembly (`sql.js 1.12.0`) — zero native C++ rebuilds required; persisted atomically to `%APPDATA%\AI Genie Mascot\genie-data.sqlite`
 - **Validation & Security:** `zod` `4.x`, Electron `safeStorage` (Windows DPAPI), sandboxed `contextBridge` preload
-- **Testing:** Vitest `5` (`tests/*.test.ts` — 6 suites, 46 tests)
+- **Testing:** Vitest `5` (`tests/*.test.ts` — 8 suites, 69 tests)
 - **Packaging:** `electron-builder` (`release/AI-Genie-Mascot-1.0.0-Setup.exe`, `release/AI-Genie-Mascot-1.0.0-Portable.exe`, `release/win-unpacked/AI Genie Mascot.exe`)
 
 ---
@@ -37,9 +37,10 @@ This document is the authoritative context guide for AI coding agents and human 
 │   ├── preload/
 │   │   └── index.ts                     # Sandboxed contextBridge exposing window.genieAPI
 │   ├── main/
-│   │   ├── index.ts                     # Composition root, IPC handlers, powerMonitor, crash guards
+│   │   ├── index.ts                     # Composition root, IPC handlers (secureHandle/secureOn), powerMonitor, crash guards
+│   │   ├── ipc/trustedSender.ts         # Pure IPC sender allowlist (own renderer pages / dev server only)
 │   │   ├── database/DatabaseService.ts  # SQLite schema, CRUD, integrity check & corruption recovery
-│   │   ├── security/CredentialVault.ts  # Windows DPAPI encryption & secret masking
+│   │   ├── security/CredentialVault.ts  # Windows DPAPI encryption (fails closed if unavailable) & secret masking
 │   │   ├── security/Logger.ts           # Rotating file logger with automatic secret redaction
 │   │   ├── settings/SettingsManager.ts  # Persistent AppSettings backed by app_settings table
 │   │   ├── scheduler/PollingController.ts # Interval polling, OS sleep/resume & clock-jump detection
@@ -75,7 +76,9 @@ This document is the authoritative context guide for AI coding agents and human 
     ├── security.test.ts                 # Vault encryption, masking, log redaction
     ├── database-analytics.test.ts       # SQLite persistence, provenance, weekly math, reset schedules
     ├── providers-notifications.test.ts  # Provider adapters, headers, notification deduplication
-    └── edge-cases.test.ts               # 20 Sr. SDET edge cases (TC-01 through TC-20)
+    ├── edge-cases.test.ts               # 20 Sr. SDET edge cases (TC-01 through TC-20)
+    ├── audit-fixes.test.ts              # Regression tests for BUG-01, PERF-01, SEC-02, PERF-04
+    └── release-blockers.test.ts         # Regression tests for R-01–R-05 (SEC-03/04/05, BUG-02/04, QUAL-03)
 ```
 
 ---
@@ -94,11 +97,13 @@ Any agent modifying this codebase **must preserve** these invariants:
 3. **Zero Plaintext Credentials & Secret Hygiene:**
    - Never hardcode API keys or send raw decrypted keys across IPC to the renderer. Only send `maskedApiKey` / `maskedAdminKey`.
    - Pass Gemini keys via the `x-goog-api-key` header (never query strings).
-   - Route all logs through `src/main/security/Logger.ts` so keys/tokens are automatically redacted.
+   - Route all logs through `src/main/security/Logger.ts` so keys/tokens (`sk-*`, `AIza*`, `ya29.*`, `Bearer *`, `x-api-key` / `x-goog-api-key`) are automatically redacted.
+   - `CredentialVault` must fail closed: the deterministic AES fallback key is allowed **only** under the test runner (`isTestEnvironment()`); in production, if DPAPI is unavailable, refuse to save keys (`VaultUnavailableError`) and show the real `encryptionStatus.mechanism` in the UI.
    - On `disconnectProvider`, purge encrypted keys, masks, org/project IDs, and cached snapshots.
 4. **Electron Process Isolation:**
    - Keep `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true` on all `BrowserWindow` instances.
    - Validate all IPC inputs and all external provider HTTP responses with `zod` (`src/shared/schemas.ts`).
+   - Register IPC handlers only through `secureHandle()` / `secureOn()` in `src/main/index.ts`, which reject calls not coming from the main frame of the app's own renderer pages (`src/main/ipc/trustedSender.ts`). Never call `ipcMain.handle` / `ipcMain.on` directly.
    - Restrict `shell.openExternal` via `ALLOWED_EXTERNAL_HOSTS` in `WindowManager.ts`.
 5. **SQLite WASM Packaging:**
    - `sql.js` loads `sql-wasm.wasm` from `process.resourcesPath/sql-wasm.wasm` in packaged builds and `node_modules/sql.js/dist/sql-wasm.wasm` in dev/tests (`DatabaseService.resolveWasmPath()`).
@@ -123,7 +128,7 @@ npm.cmd install
 # Run development environment (Vite + esbuild watch + Electron)
 npm.cmd run dev
 
-# Type-check & run all 31 automated tests
+# Type-check & run all 69 automated tests
 npm.cmd run typecheck
 npm.cmd test
 
@@ -146,11 +151,11 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY='false'; npm.cmd run package:win
 Update all four layers in lockstep:
 1. `src/shared/types.ts` — add method/event signature to `GenieIPCBridge`.
 2. `src/shared/schemas.ts` — add Zod schema for payload validation.
-3. `src/main/index.ts` — register `ipcMain.handle` / `ipcMain.on` with Zod validation.
+3. `src/main/index.ts` — register via `secureHandle` / `secureOn` (sender check) and parse every argument with its Zod schema; type raw arguments as `unknown`.
 4. `src/preload/index.ts` — expose the typed method on `api`.
 
 ### Adding a Provider Feature
-1. Implement in `src/main/providers/<Provider>Provider.ts` (use `fetchWithRetry` and strict Zod response schemas).
+1. Implement in `src/main/providers/<Provider>Provider.ts` (use `fetchWithRetry`, strict Zod response schemas, and the shared `handleJsonResponse()` / `chatFailure()` / `testFailure*()` helpers in `BaseProvider.ts` instead of hand-written status and JSON handling).
 2. Wire orchestration in `ProviderManager.ts` and analytics in `AnalyticsEngine.ts`.
 3. Add unit tests with mocked `fetchImpl` in `tests/providers-notifications.test.ts` or `tests/edge-cases.test.ts`.
 4. Always run `npm.cmd run typecheck` and `npm.cmd test` before finishing.
@@ -160,10 +165,11 @@ Update all four layers in lockstep:
 ## 6. Known Open Audit Backlog (Reference)
 
 See [`CODE_REVIEW_AUDIT_REPORT.md`](CODE_REVIEW_AUDIT_REPORT.md) for full details and line numbers. High-priority open items queued for the next engineering sprint:
-- **P0 (`SEC-03`):** Restrict deterministic AES fallback in `CredentialVault.ts` to test environments only; render `snapshot.encryptionStatus.mechanism` dynamically in `DashboardApp.tsx`.
-- **P1 (`BUG-02`):** Fix `DatabaseService.getChatMessages()` SQL (`ORDER BY created_at DESC LIMIT ?` then reverse) so chats > 60 messages show the newest turns.
-- **P1 (`BUG-03`):** Prevent `ConnectionsTab.tsx` from resetting unsaved form edits when background polling refreshes `configs`.
-- **P1 (`SEC-04` / `SEC-05`):** Add `ya29.*` Google OAuth redaction in `Logger.ts`; add `event.senderFrame` verification + Zod validation on remaining IPC channels.
+- ~~**P0 (`SEC-03`):** Restrict deterministic AES fallback in `CredentialVault.ts` to test environments only; render `snapshot.encryptionStatus.mechanism` dynamically in `DashboardApp.tsx`.~~ ✅ **FIXED** (R-01)
+- ~~**P1 (`BUG-02`):** Fix `DatabaseService.getChatMessages()` SQL (`ORDER BY created_at DESC LIMIT ?` then reverse) so chats > 60 messages show the newest turns.~~ ✅ **FIXED** (R-02)
+- ~~**P1 (`BUG-03`):** Prevent `ConnectionsTab.tsx` from resetting unsaved form edits when background polling refreshes `configs`.~~ ✅ **FIXED** (R-03)
+- ~~**P1 (`SEC-04` / `SEC-05`):** Add `ya29.*` Google OAuth redaction in `Logger.ts`; add `event.senderFrame` verification + Zod validation on remaining IPC channels.~~ ✅ **FIXED** (R-04)
+- **Fixed (R-01–R-05, 2026-12-24):** `SEC-03` (vault fails closed outside tests; `ProviderManager.saveConnection` refuses keys with a clear message; badge/banner bound to `encryptionStatus`), `BUG-02` (newest-N chat query, `id` tie-break), `BUG-03` (Connections form reloads only on provider switch / Save / Disconnect), `SEC-04` (`secureHandle`/`secureOn` + Zod on every channel), `SEC-05` (`ya29.*`, `x-api-key`, `x-goog-api-key` redaction), `BUG-04` (Quick Chat 401/403 marks provider expired and returns a fresh snapshot so the `auth_expired` alert fires immediately), `QUAL-03` (shared `handleJsonResponse` in `BaseProvider.ts`), `QUAL-05` (`parseFiniteNumber` for rate-limit headers). Regression tests in `tests/release-blockers.test.ts`.
 - **Fixed:** `BUG-01` (`SettingsManager.reload()` on reset), `SEC-01` (zod 4 / Electron 45 / electron-builder 26 / Vitest 5, `tar` override), `SEC-02` (strict CSP in `src/shared/csp.ts`, dev-only relaxation via `vite.config.ts`), `PERF-01` (debounced async `schedulePersist()`; `persist()` is the synchronous flush). Regression tests in `tests/audit-fixes.test.ts`.
 
 ---

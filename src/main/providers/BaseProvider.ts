@@ -236,3 +236,150 @@ export function buildUnavailableSnapshot(
     rawHeadersJson: null,
   };
 }
+
+// ---------------------------------------------------------------------------
+// QUAL-03 / BUG-04: shared HTTP response classification & JSON validation used by
+// every provider adapter (testConnection + sendChat), so error handling cannot drift.
+// ---------------------------------------------------------------------------
+
+export type HttpFailureKind =
+  | 'auth'
+  | 'rate_limited'
+  | 'service_unavailable'
+  | 'http_error'
+  | 'malformed_json'
+  | 'invalid_schema';
+
+export interface JsonResponseMessages {
+  /** Shown for 401/403 (or any status in `authStatuses`). */
+  auth: string;
+  rateLimited: string;
+  /** Receives the HTTP status (5xx). */
+  serviceUnavailable: (status: number) => string;
+  /** Receives the HTTP status (other non-2xx). */
+  httpError: (status: number) => string;
+  malformedJson: string;
+  invalidSchema: string;
+}
+
+export interface SafeParseSchema<T> {
+  safeParse(data: unknown): { success: true; data: T } | { success: false };
+}
+
+export type JsonResponseResult<T> =
+  | { ok: true; status: number; data: T }
+  | {
+      ok: false;
+      status: number;
+      kind: HttpFailureKind;
+      error: string;
+      authExpired: boolean;
+      rateLimited: boolean;
+      serviceUnavailable: boolean;
+    };
+
+export async function handleJsonResponse<T>(
+  response: Response,
+  schema: SafeParseSchema<T>,
+  messages: JsonResponseMessages,
+  authStatuses: number[] = [401, 403]
+): Promise<JsonResponseResult<T>> {
+  const status = response.status;
+  const fail = (kind: HttpFailureKind, error: string): JsonResponseResult<T> => ({
+    ok: false,
+    status,
+    kind,
+    error,
+    authExpired: kind === 'auth',
+    rateLimited: kind === 'rate_limited',
+    serviceUnavailable: kind === 'service_unavailable',
+  });
+
+  if (authStatuses.includes(status)) return fail('auth', messages.auth);
+  if (status === 429) return fail('rate_limited', messages.rateLimited);
+  if (status >= 500) return fail('service_unavailable', messages.serviceUnavailable(status));
+  if (!response.ok) return fail('http_error', messages.httpError(status));
+
+  let json: unknown;
+  try {
+    json = await response.json();
+  } catch {
+    return fail('malformed_json', messages.malformedJson);
+  }
+
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) return fail('invalid_schema', messages.invalidSchema);
+  return { ok: true, status, data: parsed.data };
+}
+
+export function chatFailure(
+  error: string,
+  extra: Partial<Omit<ProviderChatResult, 'ok' | 'error'>> = {}
+): ProviderChatResult {
+  return {
+    ok: false,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    estimatedCostUsd: 0,
+    error,
+    ...extra,
+  };
+}
+
+export function testFailure(
+  error: string,
+  extra: Partial<Omit<ProviderTestResult, 'ok' | 'error'>> = {}
+): ProviderTestResult {
+  return {
+    ok: false,
+    statusCode: null,
+    latencyMs: 0,
+    modelsCount: null,
+    authExpired: false,
+    error,
+    ...extra,
+  };
+}
+
+/** Maps a failed handleJsonResponse result onto a ProviderTestResult. */
+export function testFailureFromResponse(
+  res: Extract<JsonResponseResult<unknown>, { ok: false }>,
+  latencyMs: number
+): ProviderTestResult {
+  return testFailure(res.error, {
+    statusCode: res.status,
+    latencyMs,
+    authExpired: res.authExpired,
+    ...(res.rateLimited ? { rateLimited: true } : {}),
+    ...(res.serviceUnavailable ? { serviceUnavailable: true } : {}),
+  });
+}
+
+/** Maps a thrown fetch error onto a ProviderTestResult, flagging offline cases. */
+export function testFailureFromError(err: unknown, providerName: string): ProviderTestResult {
+  const offline = isNetworkOfflineError(err);
+  return testFailure(
+    offline
+      ? `Offline — unable to reach ${providerName} API. Showing cached usage.`
+      : err instanceof Error
+        ? err.message
+        : `Unable to reach ${providerName} API.`,
+    { isOffline: offline }
+  );
+}
+
+/** Maps a thrown fetch error onto a ProviderChatResult, flagging offline cases. */
+export function chatFailureFromError(err: unknown, fallback: string, providerName: string): ProviderChatResult {
+  if (isNetworkOfflineError(err)) {
+    return chatFailure(`Offline — unable to reach ${providerName} API. Check your connection and try again.`);
+  }
+  return chatFailure(err instanceof Error ? err.message : fallback);
+}
+
+/** Parses a numeric header, returning null for missing or non-finite values (QUAL-05). */
+export function parseFiniteNumber(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw.trim() === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}

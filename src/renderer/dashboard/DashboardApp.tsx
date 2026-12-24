@@ -13,6 +13,7 @@ import {
   Moon,
   Minus,
   X,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Download,
@@ -267,10 +268,29 @@ export const DashboardApp: React.FC = () => {
                 : 'bg-slate-100 border-slate-200 text-slate-500'
             }`}
           >
-            <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">DPAPI Vault Active</span>
-            </div>
+            {/* SEC-03: reflect the real vault mechanism instead of a hardcoded label */}
+            {!snapshot ? (
+              <div className="flex items-center gap-1.5 font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Checking key vault…</span>
+              </div>
+            ) : snapshot.encryptionStatus.available ? (
+              <div
+                className="flex items-center gap-1.5 text-emerald-400 font-semibold"
+                title={snapshot.encryptionStatus.mechanism}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{snapshot.encryptionStatus.mechanism}</span>
+              </div>
+            ) : (
+              <div
+                className="flex items-center gap-1.5 text-rose-400 font-semibold"
+                title="OS credential protection is unavailable. API keys cannot be saved."
+              >
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Key vault unavailable</span>
+              </div>
+            )}
             <div>
               {strings.lastUpdated}:{' '}
               {snapshot

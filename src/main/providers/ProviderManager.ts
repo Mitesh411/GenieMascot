@@ -12,7 +12,7 @@ import {
   providerCredentialsInputSchema,
 } from '@shared/schemas';
 import type { DatabaseService, StoredProviderRow } from '@main/database/DatabaseService';
-import { CredentialVault } from '@main/security/CredentialVault';
+import { CredentialVault, VAULT_UNAVAILABLE_MESSAGE } from '@main/security/CredentialVault';
 import { logger } from '@main/security/Logger';
 import type { AnalyticsEngine } from '@main/analytics/AnalyticsEngine';
 import type { NotificationManager } from '@main/notifications/NotificationManager';
@@ -90,6 +90,17 @@ export class ProviderManager {
   ): Promise<{ success: boolean; config: ProviderConnectionConfig; message: string }> {
     const input = providerCredentialsInputSchema.parse(rawInput);
     const current = this.db.getProviderRow(input.providerId);
+
+    // SEC-03: refuse to store keys when OS credential protection (DPAPI) is unavailable.
+    const hasNewSecret = Boolean(input.apiKey) || Boolean(input.adminKey);
+    if (hasNewSecret && !this.vault.isAvailable()) {
+      logger.warn('Providers', `Refused to store credentials for ${input.providerId}: OS vault unavailable`);
+      return {
+        success: false,
+        config: this.toPublicConfig(current),
+        message: VAULT_UNAVAILABLE_MESSAGE,
+      };
+    }
 
     const updated: StoredProviderRow = {
       ...current,
@@ -340,11 +351,19 @@ export class ProviderManager {
     const result = await this.adapters[parsed.providerId].sendChat(auth, contextMessages);
     if (!result.ok) {
       if (result.authExpired) {
+        // BUG-04: mark the provider expired, then immediately rebuild the dashboard and run the
+        // notification rules so the auth-expiry alert fires now, not at the next poll.
         this.db.upsertProviderRow({
-          ...row,
+          ...this.db.getProviderRow(parsed.providerId),
           status: 'expired',
           lastError: result.error ?? 'Authentication expired',
         });
+        this.lastCacheAt.delete(parsed.providerId);
+        logger.warn('Providers', `Quick Chat auth rejected for ${parsed.providerId}; marked expired`);
+        const snapshot = this.evaluateAndAttachNotifications(
+          this.analytics.buildDashboardSnapshot()
+        );
+        return { success: false, error: result.error ?? 'Authentication expired.', snapshot };
       }
       return { success: false, error: result.error ?? 'Chat request failed.' };
     }

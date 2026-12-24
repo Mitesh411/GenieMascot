@@ -1,4 +1,13 @@
-import { app, dialog, ipcMain, Notification, powerMonitor, session } from 'electron';
+import {
+  app,
+  dialog,
+  ipcMain,
+  Notification,
+  powerMonitor,
+  session,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+} from 'electron';
 import { autoUpdater } from 'electron-updater';
 import fs from 'fs';
 import path from 'path';
@@ -12,7 +21,25 @@ import type {
   ProviderId,
   UpdateChannel,
 } from '@shared/types';
-import { providerIdSchema, updateChannelSchema } from '@shared/schemas';
+import {
+  chatPromptSchema,
+  exportFormatSchema,
+  externalUrlSchema,
+  ignoreMouseSchema,
+  manualUsageEntrySchema,
+  mascotEventPayloadSchema,
+  mascotMoveDeltaSchema,
+  optionalDashboardTabSchema,
+  partialAppSettingsSchema,
+  providerCredentialsInputSchema,
+  providerIdSchema,
+  updateChannelSchema,
+} from '@shared/schemas';
+import {
+  isTrustedSenderUrl,
+  UntrustedSenderError,
+  type TrustedSenderOptions,
+} from '@main/ipc/trustedSender';
 import { PRODUCTION_CSP_HEADER } from '@shared/csp';
 import { DatabaseService } from '@main/database/DatabaseService';
 import { CredentialVault } from '@main/security/CredentialVault';
@@ -166,16 +193,69 @@ function updateAndBroadcastSettings(partial: Partial<AppSettings>): AppSettings 
   return updated;
 }
 
+/**
+ * SEC-04: every IPC handler first verifies that the call comes from the main frame of one of
+ * the app's own renderer pages (file://…/dist/*.html when packaged, the Vite dev server in dev).
+ */
+function trustedSenderOptions(): TrustedSenderOptions {
+  return {
+    isPackaged: app.isPackaged,
+    rendererDir: path.join(__dirname, '..', '..', 'dist'),
+    devServerUrl: process.env.VITE_DEV_SERVER_URL,
+  };
+}
+
+function isTrustedIpcEvent(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  if (!frame) return false;
+  // Only the top-level frame of our own pages may call privileged APIs (no sub-frames).
+  if (frame.parent) return false;
+  return isTrustedSenderUrl(frame.url, trustedSenderOptions());
+}
+
+function assertTrustedSender(event: IpcMainEvent | IpcMainInvokeEvent, channel: string): void {
+  if (!isTrustedIpcEvent(event)) {
+    logger.warn('IPC', `Rejected "${channel}" from untrusted sender`, {
+      url: event.senderFrame?.url ?? null,
+    });
+    throw new UntrustedSenderError(channel);
+  }
+}
+
+function secureHandle(
+  channel: string,
+  handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
+): void {
+  ipcMain.handle(channel, (event, ...args: unknown[]) => {
+    assertTrustedSender(event, channel);
+    return handler(event, ...args);
+  });
+}
+
+function secureOn(
+  channel: string,
+  listener: (event: IpcMainEvent, ...args: unknown[]) => void
+): void {
+  ipcMain.on(channel, (event, ...args: unknown[]) => {
+    if (!isTrustedIpcEvent(event)) {
+      logger.warn('IPC', `Dropped "${channel}" from untrusted sender`);
+      return;
+    }
+    listener(event, ...args);
+  });
+}
+
 function registerIpcHandlers(): void {
   // Settings
-  ipcMain.handle('settings:get', () => settingsManager.get());
-  ipcMain.handle('settings:update', (_e, partial: Partial<AppSettings>) =>
-    updateAndBroadcastSettings(partial)
+  secureHandle('settings:get', () => settingsManager.get());
+  secureHandle('settings:update', (_e, rawPartial: unknown) =>
+    updateAndBroadcastSettings(partialAppSettingsSchema.parse(rawPartial) as Partial<AppSettings>)
   );
 
   // Providers
-  ipcMain.handle('providers:get-configs', () => providerManager.getAllConfigs());
-  ipcMain.handle('providers:save-connection', async (_e, input: ProviderCredentialsInput) => {
+  secureHandle('providers:get-configs', () => providerManager.getAllConfigs());
+  secureHandle('providers:save-connection', async (_e, rawInput: unknown) => {
+    const input = providerCredentialsInputSchema.parse(rawInput) as ProviderCredentialsInput;
     const res = await providerManager.saveConnection(input);
     const snapshot = analyticsEngine.buildDashboardSnapshot();
     windowManager.broadcastDashboard(snapshot);
@@ -190,7 +270,7 @@ function registerIpcHandlers(): void {
     return res;
   });
 
-  ipcMain.handle('providers:disconnect', (_e, rawId: ProviderId) => {
+  secureHandle('providers:disconnect', (_e, rawId: unknown) => {
     const id = providerIdSchema.parse(rawId);
     providerManager.disconnectProvider(id);
     const snapshot = analyticsEngine.buildDashboardSnapshot();
@@ -198,7 +278,7 @@ function registerIpcHandlers(): void {
     return { success: true };
   });
 
-  ipcMain.handle('providers:test', async (_e, rawId: ProviderId) => {
+  secureHandle('providers:test', async (_e, rawId: unknown) => {
     const id = providerIdSchema.parse(rawId);
     const res = await providerManager.testConnection(id);
     const snapshot = analyticsEngine.buildDashboardSnapshot();
@@ -206,7 +286,7 @@ function registerIpcHandlers(): void {
     return res;
   });
 
-  ipcMain.handle('providers:sync-all', async () => {
+  secureHandle('providers:sync-all', async () => {
     windowManager.sendMascotEvent({ animation: 'thinking' });
     const snapshot = await providerManager.syncAllConnected(true);
     windowManager.broadcastDashboard(snapshot);
@@ -219,7 +299,7 @@ function registerIpcHandlers(): void {
     return snapshot;
   });
 
-  ipcMain.handle('providers:sync-one', async (_e, rawId: ProviderId) => {
+  secureHandle('providers:sync-one', async (_e, rawId: unknown) => {
     const id = providerIdSchema.parse(rawId);
     const snapshot = await providerManager.syncProvider(id, true);
     windowManager.broadcastDashboard(snapshot);
@@ -227,14 +307,16 @@ function registerIpcHandlers(): void {
   });
 
   // Analytics & Dashboard
-  ipcMain.handle('analytics:snapshot', () => analyticsEngine.buildDashboardSnapshot());
-  ipcMain.handle('analytics:log-manual', (_e, input: ManualUsageEntryInput) => {
+  secureHandle('analytics:snapshot', () => analyticsEngine.buildDashboardSnapshot());
+  secureHandle('analytics:log-manual', (_e, rawInput: unknown) => {
+    const input = manualUsageEntrySchema.parse(rawInput) as ManualUsageEntryInput;
     const snapshot = providerManager.logManualUsage(input);
     windowManager.broadcastDashboard(snapshot);
     return snapshot;
   });
 
-  ipcMain.handle('analytics:export', async (_e, format: 'json' | 'csv') => {
+  secureHandle('analytics:export', async (_e, rawFormat: unknown) => {
+    const format = exportFormatSchema.parse(rawFormat);
     const snapshot = analyticsEngine.buildDashboardSnapshot();
     const ext = format === 'csv' ? 'csv' : 'json';
     const res = await dialog.showSaveDialog({
@@ -265,14 +347,14 @@ function registerIpcHandlers(): void {
     return { success: true, filePath: res.filePath };
   });
 
-  ipcMain.handle('analytics:clear', () => {
+  secureHandle('analytics:clear', () => {
     db.clearAllUsageData();
     const snapshot = analyticsEngine.buildDashboardSnapshot();
     windowManager.broadcastDashboard(snapshot);
     return { success: true };
   });
 
-  ipcMain.handle('database:reset', () => {
+  secureHandle('database:reset', () => {
     db.resetDatabase();
     // Reload in place so WindowManager, NotificationManager & MenuAndTray (which hold
     // this same instance) immediately see reset defaults and all subsequent updates.
@@ -287,25 +369,26 @@ function registerIpcHandlers(): void {
   });
 
   // Notifications
-  ipcMain.handle('notifications:ack', () => {
+  secureHandle('notifications:ack', () => {
     db.acknowledgeAllNotifications();
     windowManager.broadcastDashboard(analyticsEngine.buildDashboardSnapshot());
   });
 
-  ipcMain.handle('notifications:test', () => {
+  secureHandle('notifications:test', () => {
     notificationManager.sendTestNotification();
     windowManager.broadcastDashboard(analyticsEngine.buildDashboardSnapshot());
   });
 
   // Quick AI Chat
-  ipcMain.handle('chat:history', (_e, rawId: ProviderId) => {
+  secureHandle('chat:history', (_e, rawId: unknown) => {
     const id = providerIdSchema.parse(rawId);
     return db.getChatMessages(id);
   });
 
-  ipcMain.handle(
+  secureHandle(
     'chat:send',
-    async (_e, payload: { providerId: ProviderId; prompt: string }) => {
+    async (_e, rawPayload: unknown) => {
+      const payload = chatPromptSchema.parse(rawPayload);
       windowManager.sendMascotEvent({
         animation: 'thinking',
         bubbleText: '🔮 Consulting the AI realms...',
@@ -342,75 +425,77 @@ function registerIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle('chat:clear', (_e, rawId: ProviderId) => {
+  secureHandle('chat:clear', (_e, rawId: unknown) => {
     const id = providerIdSchema.parse(rawId);
     db.clearChatMessages(id);
   });
 
   // Window & Mascot Controls
-  ipcMain.handle('window:open-dashboard', (_e, tab?: DashboardTab) => {
+  secureHandle('window:open-dashboard', (_e, rawTab: unknown) => {
+    const tab = optionalDashboardTabSchema.parse(rawTab ?? undefined) as DashboardTab | undefined;
     windowManager.createOrShowDashboard(tab);
   });
 
-  ipcMain.handle('window:close-dashboard', () => {
+  secureHandle('window:close-dashboard', () => {
     windowManager.dashboardWindow?.hide();
   });
 
-  ipcMain.handle('window:minimize-dashboard', () => {
+  secureHandle('window:minimize-dashboard', () => {
     windowManager.dashboardWindow?.minimize();
   });
 
-  ipcMain.handle('mascot:open-context-menu', () => {
+  secureHandle('mascot:open-context-menu', () => {
     menuAndTray.showGenieContextMenu();
   });
 
-  ipcMain.on('mascot:set-ignore-mouse', (_e, ignore: boolean) => {
+  secureOn('mascot:set-ignore-mouse', (_e, rawIgnore: unknown) => {
+    const parsed = ignoreMouseSchema.safeParse(rawIgnore);
+    if (!parsed.success) return;
+    const ignore = parsed.data;
     if (windowManager.mascotWindow && !windowManager.mascotWindow.isDestroyed()) {
       windowManager.mascotWindow.setIgnoreMouseEvents(ignore, { forward: true });
     }
   });
 
-  ipcMain.on('mascot:move-by', (_e, delta: { deltaX: number; deltaY: number }) => {
-    if (
-      typeof delta?.deltaX === 'number' &&
-      typeof delta?.deltaY === 'number' &&
-      Number.isFinite(delta.deltaX) &&
-      Number.isFinite(delta.deltaY)
-    ) {
-      windowManager.moveMascotBy(delta.deltaX, delta.deltaY);
+  secureOn('mascot:move-by', (_e, rawDelta: unknown) => {
+    const parsed = mascotMoveDeltaSchema.safeParse(rawDelta);
+    if (parsed.success) {
+      windowManager.moveMascotBy(parsed.data.deltaX, parsed.data.deltaY);
     }
   });
 
-  ipcMain.handle('mascot:finish-drag', () => {
+  secureHandle('mascot:finish-drag', () => {
     const pos = windowManager.getMascotPosition();
     updateAndBroadcastSettings({ geniePosition: pos });
     return pos;
   });
 
-  ipcMain.handle('mascot:trigger-animation', (_e, payload: MascotEventPayload) => {
+  secureHandle('mascot:trigger-animation', (_e, rawPayload: unknown) => {
+    const payload = mascotEventPayloadSchema.parse(rawPayload) as MascotEventPayload;
     windowManager.sendMascotEvent(payload);
   });
 
-  ipcMain.handle('app:request-quit', async () => {
+  secureHandle('app:request-quit', async () => {
     await performGracefulQuit();
   });
 
-  ipcMain.handle('app:open-external', (_e, url: string) => {
+  secureHandle('app:open-external', (_e, rawUrl: unknown) => {
+    const url = externalUrlSchema.parse(rawUrl);
     windowManager.openSafeExternal(url);
   });
 
   // Auto-Updater & What's New
-  ipcMain.handle('updater:get-state', () => autoUpdateManager.getState());
-  ipcMain.handle('updater:check', () => autoUpdateManager.checkForUpdates());
-  ipcMain.handle('updater:download', () => autoUpdateManager.downloadUpdate());
-  ipcMain.handle('updater:install', () => autoUpdateManager.installUpdate());
-  ipcMain.handle('updater:set-channel', (_e, rawChannel: UpdateChannel) => {
+  secureHandle('updater:get-state', () => autoUpdateManager.getState());
+  secureHandle('updater:check', () => autoUpdateManager.checkForUpdates());
+  secureHandle('updater:download', () => autoUpdateManager.downloadUpdate());
+  secureHandle('updater:install', () => autoUpdateManager.installUpdate());
+  secureHandle('updater:set-channel', (_e, rawChannel: unknown) => {
     const channel = updateChannelSchema.parse(rawChannel);
     const state = autoUpdateManager.setChannel(channel);
     windowManager.applySettingsToWindows(settingsManager.get());
     return state;
   });
-  ipcMain.handle('updater:dismiss-whats-new', () => {
+  secureHandle('updater:dismiss-whats-new', () => {
     const state = autoUpdateManager.dismissWhatsNew();
     windowManager.applySettingsToWindows(settingsManager.get());
     return state;

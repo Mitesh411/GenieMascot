@@ -12,13 +12,13 @@
 
 AI Genie Mascot is a Windows desktop companion that pairs a playful animated mascot with a usage and quota monitor for Claude, Gemini and OpenAI. Its strongest asset is trust: it uses official APIs only, labels every number with where it came from (verified by the provider, estimated locally, or unavailable), and keeps all data on the user's machine.
 
-Most of the v1.0 feature set is built and tested. It is not ready for public release yet: the audit verdict is **"Ready for internal beta, not for public GA."** Four blockers are still open in the code today (verified on 2026-12-16):
+Most of the v1.0 feature set is built and tested. It is not ready for public release yet: the audit verdict is **"Ready for internal beta, not for public GA."** Four blockers were open in the code on 2026-12-16. All four are now fixed (SEC-06 on 2026-12-18; BUG-02, SEC-03 and BUG-03 on 2026-12-24, regression tests in `tests/release-blockers.test.ts`):
 
 | Blocker | Evidence in code |
 |---|---|
-| `BUG-02` Quick Chat shows the **oldest** 60 messages and sends stale context to the model | `DatabaseService.ts:806` still uses `ORDER BY created_at ASC LIMIT ?` |
-| `SEC-03` Fallback encryption key can be derived from hostname + username; the UI always shows "DPAPI Vault Active" | `CredentialVault.ts:18`, `DashboardApp.tsx:259` |
-| `BUG-03` Background polling wipes what the user is typing on the Connections form | `ConnectionsTab.tsx` effect on `activeConfig` |
+| ~~`BUG-02` Quick Chat shows the **oldest** 60 messages and sends stale context to the model~~ ✅ **FIXED** | ~~`DatabaseService.ts:806` still uses `ORDER BY created_at ASC LIMIT ?`~~ (newest N rows via `ORDER BY created_at DESC, id DESC LIMIT ?`, returned oldest-first) |
+| ~~`SEC-03` Fallback encryption key can be derived from hostname + username; the UI always shows "DPAPI Vault Active"~~ ✅ **FIXED** | ~~`CredentialVault.ts:18`, `DashboardApp.tsx:259`~~ (fallback key only under the test runner; production fails closed; badge shows the real `encryptionStatus.mechanism`) |
+| ~~`BUG-03` Background polling wipes what the user is typing on the Connections form~~ ✅ **FIXED** | ~~`ConnectionsTab.tsx` effect on `activeConfig`~~ (form reloads only on provider switch, Save or Disconnect) |
 | ~~`SEC-06` Executables are unsigned, so SmartScreen warns on install~~ ✅ **FIXED** | ~~`package.json` → `signAndEditExecutable: false`~~ (`signAndEditExecutable: true`, Azure Trusted Signing & EV/PFX pipeline in `.github/workflows/release-win-signed.yml`) |
 
 The review also turned up a gap the audit did not list: **the default model lists are out of date.** `ConnectionsTab.tsx:44` offers `claude-3-5-sonnet-latest`, `claude-3-7-sonnet-latest` and `claude-3-5-haiku-latest`, and Gemini defaults start at `gemini-2.0-flash`. New users will choose retired or old models on first run, and their first chat can fail.
@@ -51,8 +51,8 @@ These principles come from the invariants in `Agents.md` §3. Every roadmap item
 ### Gaps limiting adoption
 | Area | Gap | User impact |
 |---|---|---|
-| Trust & security | `SEC-03`, `SEC-04`, `SEC-05` open (~~`SEC-06`~~ ✅ Fixed) | Weak protection for keys on some machines |
-| Core correctness | `BUG-02`, `BUG-03`, `BUG-04` open | Chat loses recent turns; forms reset mid-typing |
+| Trust & security | ~~`SEC-03`, `SEC-04`, `SEC-05` open~~ (~~`SEC-03`~~ ✅, ~~`SEC-04`~~ ✅, ~~`SEC-05`~~ ✅, ~~`SEC-06`~~ ✅ Fixed) | ~~Weak protection for keys on some machines~~ |
+| Core correctness | ~~`BUG-02`, `BUG-03`, `BUG-04` open~~ (~~`BUG-02`~~ ✅, ~~`BUG-03`~~ ✅, ~~`BUG-04`~~ ✅ Fixed) | ~~Chat loses recent turns; forms reset mid-typing~~ |
 | Freshness | Hardcoded, outdated model lists; cost always `0` (`estimatedCostUsd: 0` in providers) | First chat may fail; no idea of spend |
 | Reach | Only 25% of the UI is localized (`BUG-05`); no accessibility work | Non-English users and users with assistive needs are poorly served |
 | Delivery | No CI (`.github/` is missing), no auto-update, no lint, no coverage, no UI/E2E tests | Slow, risky releases; users stay on old builds |
@@ -80,11 +80,11 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 ### Epic 1.1 — Close the release blockers (P0/P1)
 | ID | Item | Value | Scope | Effort |
 |---|---|---|---|---|
-| R-01 | Fail closed when DPAPI is unavailable: use the deterministic AES fallback only under `VITEST`; otherwise block saving keys and explain why. Bind the vault badge to `snapshot.encryptionStatus.mechanism` (`SEC-03`) | Removes the main way stored keys can be stolen; the UI tells the truth | `CredentialVault.ts`, `DashboardApp.tsx` | S |
-| R-02 | Return the newest N chat messages in chronological order (`BUG-02`) + a regression test with more than 60 messages | Chat and model context stay correct | `DatabaseService.ts`, tests | S |
-| R-03 | Track whether the Connections form has unsaved edits and only reset it on provider switch, Save or Disconnect (`BUG-03`) | Users stop losing typed keys | `ConnectionsTab.tsx` | S |
-| R-04 | Redact `ya29.*` and `x-*-key` in logs; add an `assertTrustedSender()` check and Zod validation to every IPC channel (`SEC-04`, `SEC-05`) | Closes log leaks and IPC abuse paths | `Logger.ts`, `index.ts`, `schemas.ts` | S–M |
-| R-05 | When Quick Chat gets a 401 or 403, broadcast the change and show the auth-expiry alert immediately; extract a shared `handleJsonResponse` (`BUG-04`, `QUAL-03`) | Expired keys show up right away; ~240 duplicated lines removed | `providers/*` | M |
+| ~~R-01~~ ✅ **FIXED** | ~~Fail closed when DPAPI is unavailable: use the deterministic AES fallback only under `VITEST`; otherwise block saving keys and explain why. Bind the vault badge to `snapshot.encryptionStatus.mechanism` (`SEC-03`)~~ | ~~Removes the main way stored keys can be stolen; the UI tells the truth~~ | ~~`CredentialVault.ts`, `DashboardApp.tsx`~~ | ~~S~~ |
+| ~~R-02~~ ✅ **FIXED** | ~~Return the newest N chat messages in chronological order (`BUG-02`) + a regression test with more than 60 messages~~ | ~~Chat and model context stay correct~~ | ~~`DatabaseService.ts`, tests~~ | ~~S~~ |
+| ~~R-03~~ ✅ **FIXED** | ~~Track whether the Connections form has unsaved edits and only reset it on provider switch, Save or Disconnect (`BUG-03`)~~ | ~~Users stop losing typed keys~~ | ~~`ConnectionsTab.tsx`~~ | ~~S~~ |
+| ~~R-04~~ ✅ **FIXED** | ~~Redact `ya29.*` and `x-*-key` in logs; add an `assertTrustedSender()` check and Zod validation to every IPC channel (`SEC-04`, `SEC-05`)~~ | ~~Closes log leaks and IPC abuse paths~~ | ~~`Logger.ts`, `index.ts`, `schemas.ts`~~ | ~~S–M~~ |
+| ~~R-05~~ ✅ **FIXED** | ~~When Quick Chat gets a 401 or 403, broadcast the change and show the auth-expiry alert immediately; extract a shared `handleJsonResponse` (`BUG-04`, `QUAL-03`)~~ | ~~Expired keys show up right away; ~240 duplicated lines removed~~ | ~~`providers/*`~~ | ~~M~~ |
 
 ### Epic 1.2 — Release engineering
 | ID | Item | Value | Effort |
@@ -182,7 +182,7 @@ Effort key: **S** ≤ 3 dev-days · **M** 1–2 weeks · **L** 3–6 weeks · **
 
 | Rank | Item | Reach | Impact | Confidence | Effort | Why now |
 |---|---|---|---|---|---|---|
-| 1 | R-01…R-05 Blockers | All users | Critical | High | S–M | GA cannot ship without them |
+| 1 | ~~R-01…R-05~~ ✅ Blockers | All users | Critical | High | S–M | GA cannot ship without them |
 | 2 | ~~R-07~~ ✅ + ~~R-08~~ ✅ Signing + auto-update | All users | High | High | M | Installs stop failing; fixes actually reach users |
 | 3 | R-11 Live model catalog | All new users | High | High | M | Outdated defaults break first impressions today |
 | 4 | R-06 CI | Team | High | High | M | Makes everything after it cheaper |
@@ -242,7 +242,7 @@ Supporting metrics: activation (provider connected in the first session), sync s
 
 ## 13. Immediate Next Steps (next 2 weeks)
 
-1. Triage R-01 to R-05 into the current sprint; each fix gets a regression test (follow the `tests/audit-fixes.test.ts` pattern).
+1. ~~Triage R-01 to R-05 into the current sprint; each fix gets a regression test (follow the `tests/audit-fixes.test.ts` pattern).~~ ✅ **FIXED** *(All five fixed; regression tests in `tests/release-blockers.test.ts`. R-03 is a React state fix with no automated UI test yet; see N-17.)*
 2. ~~Start the code-signing certificate procurement (R-07).~~ ✅ **FIXED** *(Signing pipeline, `signAndEditExecutable: true`, and verification ready; supply org Azure Trusted Signing or EV secrets in GitHub Actions to sign releases.)*
 3. Set up the CI skeleton (R-06) so the remaining Phase 1 work merges through it.
 4. Prototype R-11 (live model catalog) and remove the outdated defaults from `ConnectionsTab.tsx`.

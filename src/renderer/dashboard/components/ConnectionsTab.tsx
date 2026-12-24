@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Shield,
+  ShieldAlert,
   ExternalLink,
   KeyRound,
   Unplug,
@@ -92,8 +93,19 @@ export const ConnectionsTab: React.FC<Props> = ({
   const activeConfig = configs?.[selected];
   const meta = PROVIDER_META[selected];
 
+  // BUG-03: only (re)load the form from the stored config when the user switches provider
+  // or after an explicit Save / Disconnect. Background polling hands us a new `configs`
+  // object every few minutes; that must never wipe what the user is typing.
+  const [formResetToken, setFormResetToken] = useState(0);
+  const appliedFormKeyRef = useRef<string | null>(null);
+  const lastSelectedRef = useRef<ProviderId | null>(null);
+
   useEffect(() => {
     if (!activeConfig) return;
+    const formKey = `${selected}:${formResetToken}`;
+    if (appliedFormKeyRef.current === formKey) return;
+    appliedFormKeyRef.current = formKey;
+
     setAuthMethod(activeConfig.authMethod);
     setApiKey('');
     setAdminKey('');
@@ -107,8 +119,14 @@ export const ConnectionsTab: React.FC<Props> = ({
     setQuotaUnit(activeConfig.quotaUnit);
     setResetSchedule(activeConfig.resetScheduleType);
     setResetHour(activeConfig.resetHour);
-    setFeedback(null);
-  }, [selected, activeConfig]);
+    // Keep Save/Disconnect feedback visible; clear it only when switching provider.
+    if (lastSelectedRef.current !== selected) {
+      setFeedback(null);
+    }
+    lastSelectedRef.current = selected;
+  }, [selected, formResetToken, activeConfig]);
+
+  const reloadFormFromStoredConfig = () => setFormResetToken((n) => n + 1);
 
   const cardBg = isDark
     ? 'bg-slate-900/75 border-slate-700/60'
@@ -139,9 +157,8 @@ export const ConnectionsTab: React.FC<Props> = ({
       };
       const res = await window.genieAPI.saveProviderConnection(payload);
       setFeedback({ ok: res.success, text: res.message });
-      setApiKey('');
-      setAdminKey('');
       await onRefresh();
+      reloadFormFromStoredConfig();
     } catch (err) {
       setFeedback({
         ok: false,
@@ -171,6 +188,7 @@ export const ConnectionsTab: React.FC<Props> = ({
       await window.genieAPI.disconnectProvider(selected);
       setFeedback({ ok: true, text: `Disconnected ${meta.name} and purged stored credentials.` });
       await onRefresh();
+      reloadFormFromStoredConfig();
     } finally {
       setBusy(false);
     }
@@ -178,26 +196,45 @@ export const ConnectionsTab: React.FC<Props> = ({
 
   return (
     <div className="space-y-5">
-      {/* Security & Provenance Banner */}
-      <div
-        className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
-          isDark
-            ? 'bg-emerald-950/25 border-emerald-500/30'
-            : 'bg-emerald-50 border-emerald-200'
-        }`}
-      >
-        <div className="flex items-start gap-3">
-          <Shield className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+      {/* Security & Provenance Banner (SEC-03: reflects the real vault status) */}
+      {encryptionStatus.available ? (
+        <div
+          className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+            isDark
+              ? 'bg-emerald-950/25 border-emerald-500/30'
+              : 'bg-emerald-50 border-emerald-200'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <Shield className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-0.5">
+              <div className="font-semibold text-emerald-400">
+                Local OS-Level Credential Protection Active ({encryptionStatus.mechanism})
+              </div>
+              <p className={mutedText}>
+                API keys are encrypted locally on Windows, never transmitted to third-party servers, never logged in plaintext, and never exposed back to the UI.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div
+          role="alert"
+          className={`rounded-2xl border p-4 flex items-start gap-3 ${
+            isDark ? 'bg-rose-950/30 border-rose-500/40' : 'bg-rose-50 border-rose-200'
+          }`}
+        >
+          <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
           <div className="text-xs space-y-0.5">
-            <div className="font-semibold text-emerald-400">
-              Local OS-Level Credential Protection Active ({encryptionStatus.mechanism})
+            <div className="font-semibold text-rose-400">
+              Credential protection unavailable — API keys cannot be saved
             </div>
             <p className={mutedText}>
-              API keys are encrypted locally on Windows, never transmitted to third-party servers, never logged in plaintext, and never exposed back to the UI.
+              Windows DPAPI is not available for this user profile. AI Genie refuses to store keys with a weaker local key. Sign in to your normal Windows account and restart AI Genie. Local quota limits and reset schedules can still be saved.
             </p>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Provider Selector Tabs */}
       <div className="grid grid-cols-3 gap-3">

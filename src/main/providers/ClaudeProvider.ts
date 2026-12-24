@@ -6,9 +6,15 @@ import {
 import type { QuotaSnapshot, UsageRecord } from '@shared/types';
 import {
   buildUnavailableSnapshot,
+  chatFailure,
+  chatFailureFromError,
   fetchWithRetry,
-  isNetworkOfflineError,
+  handleJsonResponse,
+  parseFiniteNumber,
   parseProviderResetHeader,
+  testFailure,
+  testFailureFromError,
+  testFailureFromResponse,
   type DecryptedProviderAuth,
   type ProviderAdapter,
   type ProviderChatResult,
@@ -37,11 +43,11 @@ export class ClaudeProvider implements ProviderAdapter {
     const tokReset = headers.get('anthropic-ratelimit-tokens-reset');
 
     return {
-      requestsLimit: reqLimit ? Number(reqLimit) : null,
-      requestsRemaining: reqRemaining ? Number(reqRemaining) : null,
+      requestsLimit: parseFiniteNumber(reqLimit),
+      requestsRemaining: parseFiniteNumber(reqRemaining),
       requestsResetAt: parseProviderResetHeader(reqReset),
-      tokensLimit: tokLimit ? Number(tokLimit) : null,
-      tokensRemaining: tokRemaining ? Number(tokRemaining) : null,
+      tokensLimit: parseFiniteNumber(tokLimit),
+      tokensRemaining: parseFiniteNumber(tokRemaining),
       tokensResetAt: parseProviderResetHeader(tokReset),
     };
   }
@@ -49,14 +55,7 @@ export class ClaudeProvider implements ProviderAdapter {
   public async testConnection(auth: DecryptedProviderAuth): Promise<ProviderTestResult> {
     const key = auth.apiKey ?? auth.adminKey;
     if (!key) {
-      return {
-        ok: false,
-        statusCode: null,
-        latencyMs: 0,
-        modelsCount: null,
-        error: 'No Anthropic API key configured.',
-        authExpired: false,
-      };
+      return testFailure('No Anthropic API key configured.');
     }
 
     try {
@@ -70,99 +69,27 @@ export class ClaudeProvider implements ProviderAdapter {
         fetchImpl: this.fetchImpl,
       });
 
-      if (response.status === 401 || response.status === 403) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Anthropic authentication expired or invalid. Please reconnect your account.',
-          authExpired: true,
-        };
-      }
+      const res = await handleJsonResponse(response, anthropicModelsResponseSchema, {
+        auth: 'Anthropic authentication expired or invalid. Please reconnect your account.',
+        rateLimited: 'Anthropic API rate limit reached after backoff retries. Please retry shortly.',
+        serviceUnavailable: (status) =>
+          `Anthropic service unavailable (HTTP ${status}). Showing cached usage.`,
+        httpError: (status) => `Anthropic API returned HTTP ${status}.`,
+        malformedJson: 'Invalid API response from Anthropic (malformed JSON).',
+        invalidSchema: 'Invalid API response from Anthropic (unexpected response schema).',
+      });
+      if (!res.ok) return testFailureFromResponse(res, latencyMs);
 
-      if (response.status === 429) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Anthropic API rate limit reached after backoff retries. Please retry shortly.',
-          authExpired: false,
-          rateLimited: true,
-        };
-      }
-
-      if (response.status >= 500) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: `Anthropic service unavailable (HTTP ${response.status}). Showing cached usage.`,
-          authExpired: false,
-          serviceUnavailable: true,
-        };
-      }
-
-      if (!response.ok) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: `Anthropic API returned HTTP ${response.status}.`,
-          authExpired: false,
-        };
-      }
-
-      let json: unknown;
-      try {
-        json = await response.json();
-      } catch {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Invalid API response from Anthropic (malformed JSON).',
-          authExpired: false,
-        };
-      }
-      const parsed = anthropicModelsResponseSchema.safeParse(json);
-      if (!parsed.success) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          latencyMs,
-          modelsCount: null,
-          error: 'Invalid API response from Anthropic (unexpected response schema).',
-          authExpired: false,
-        };
-      }
       return {
         ok: true,
-        statusCode: response.status,
+        statusCode: res.status,
         latencyMs,
-        modelsCount: parsed.data.data.length,
+        modelsCount: res.data.data.length,
         error: null,
         authExpired: false,
       };
     } catch (err) {
-      const offline = isNetworkOfflineError(err);
-      return {
-        ok: false,
-        statusCode: null,
-        latencyMs: 0,
-        modelsCount: null,
-        error: offline
-          ? 'Offline — unable to reach Anthropic API. Showing cached usage.'
-          : err instanceof Error
-            ? err.message
-            : 'Unable to reach Anthropic API.',
-        authExpired: false,
-        isOffline: offline,
-      };
+      return testFailureFromError(err, 'Anthropic');
     }
   }
 
@@ -330,14 +257,7 @@ export class ClaudeProvider implements ProviderAdapter {
     messages: Array<{ role: 'user' | 'assistant'; content: string }>
   ): Promise<ProviderChatResult> {
     if (!auth.apiKey) {
-      return {
-        ok: false,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-        error: 'Connect a standard Anthropic API key to use Quick AI Chat with Claude.',
-      };
+      return chatFailure('Connect a standard Anthropic API key to use Quick AI Chat with Claude.');
     }
 
     try {
@@ -355,54 +275,32 @@ export class ClaudeProvider implements ProviderAdapter {
             'You are AI Genie, a friendly, concise, professional desktop AI companion helping the user stay productive.',
           messages: messages.map((m) => ({ role: m.role, content: m.content })),
         }),
+        baseDelayMs: this.retryBaseDelayMs,
         fetchImpl: this.fetchImpl,
       });
 
       const rateLimits = this.extractRateLimitHeaders(response.headers);
 
-      if (response.status === 401 || response.status === 403) {
-        return {
-          ok: false,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          error: 'Anthropic authentication rejected. Verify your API key.',
-          authExpired: true,
-        };
+      const res = await handleJsonResponse(response, anthropicMessageResponseSchema, {
+        auth: 'Anthropic authentication rejected. Verify your API key.',
+        rateLimited: 'Anthropic API rate limit reached. Please wait a moment and try again.',
+        serviceUnavailable: (status) =>
+          `Anthropic service unavailable (HTTP ${status}). Please try again shortly.`,
+        httpError: (status) => `Anthropic API error (HTTP ${status}).`,
+        malformedJson: 'Invalid API response from Anthropic (malformed JSON).',
+        invalidSchema: 'Unexpected response format from Anthropic API.',
+      });
+      if (!res.ok) {
+        return chatFailure(res.error, res.authExpired ? { authExpired: true } : {});
       }
 
-      if (!response.ok) {
-        return {
-          ok: false,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          error: `Anthropic API error (HTTP ${response.status}).`,
-        };
-      }
-
-      const json = await response.json();
-      const parsed = anthropicMessageResponseSchema.safeParse(json);
-      if (!parsed.success) {
-        return {
-          ok: false,
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          error: 'Unexpected response format from Anthropic API.',
-        };
-      }
-
-      const text = parsed.data.content
+      const text = res.data.content
         .filter((c) => c.type === 'text' && c.text)
         .map((c) => c.text)
         .join('\n');
 
-      const inputTokens = parsed.data.usage?.input_tokens ?? 0;
-      const outputTokens = parsed.data.usage?.output_tokens ?? 0;
+      const inputTokens = res.data.usage?.input_tokens ?? 0;
+      const outputTokens = res.data.usage?.output_tokens ?? 0;
       const totalTokens = inputTokens + outputTokens;
 
       const reqLimit =
@@ -434,7 +332,7 @@ export class ClaudeProvider implements ProviderAdapter {
       return {
         ok: true,
         replyText: text || '(No text returned)',
-        modelName: parsed.data.model ?? auth.model,
+        modelName: res.data.model ?? auth.model,
         inputTokens,
         outputTokens,
         totalTokens,
@@ -442,14 +340,7 @@ export class ClaudeProvider implements ProviderAdapter {
         rateLimitSnapshot,
       };
     } catch (err) {
-      return {
-        ok: false,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-        error: err instanceof Error ? err.message : 'Anthropic chat request failed.',
-      };
+      return chatFailureFromError(err, 'Anthropic chat request failed.', 'Anthropic');
     }
   }
 }

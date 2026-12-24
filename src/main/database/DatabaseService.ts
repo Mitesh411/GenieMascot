@@ -802,8 +802,13 @@ export class DatabaseService {
 
   public getChatMessages(providerId: ProviderId, limit = 60): ChatMessage[] {
     const db = this.ensureDb();
+    // BUG-02: take the NEWEST `limit` rows, then return them oldest-first for display/context.
+    // `id` breaks ties between messages saved within the same millisecond.
     const stmt = db.prepare(
-      'SELECT * FROM chat_messages WHERE provider_id = ? ORDER BY created_at ASC LIMIT ?'
+      `SELECT * FROM (
+         SELECT * FROM chat_messages WHERE provider_id = ?
+         ORDER BY created_at DESC, id DESC LIMIT ?
+       ) ORDER BY created_at ASC, id ASC`
     );
     stmt.bind([providerId, limit]);
     const list: ChatMessage[] = [];
