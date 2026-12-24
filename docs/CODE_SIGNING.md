@@ -63,7 +63,7 @@ npm.cmd run package:win
 ## CI Workflow
 
 Tagging a release (`git tag v1.0.0 && git push origin v1.0.0`) or running **Release Windows Signed Build** (`.github/workflows/release-win-signed.yml`) automatically:
-1. Runs `npm run typecheck` and `npm test`.
+1. Runs `npm run typecheck`, `npm test`, the translation check (`npm run i18n:check`) and the documented-test-count check (`npm run docs:metrics:check`).
 2. Builds and signs both NSIS Setup and Portable `.exe` artifacts (`REQUIRE_CODE_SIGNING=true`).
 3. Verifies every `.exe` with PowerShell `Get-AuthenticodeSignature` (`Status == Valid`, SHA-256+, RFC 3161 timestamp, publisher check).
 4. Publishes signed binaries alongside `SHA256SUMS.txt`.
